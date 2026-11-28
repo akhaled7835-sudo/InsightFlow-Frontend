@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
-import { BarChart3, Eye, EyeOff, Mail, Lock, User, Sparkles, Loader2 } from "lucide-react"
+import { BarChart3, Eye, EyeOff, Mail, Lock, User, Sparkles, Loader2, KeyRound } from "lucide-react"
 import { apiRequest, saveSession, ApiError } from "@/lib/api"
 import { initializeUserVaultKey } from "@/lib/crypto"
 import { LanguageSwitcher } from "@/components/language-switcher"
@@ -25,47 +25,74 @@ const AUTH_MESSAGES: Record<
     emailAlreadyExists: string
     invalidCredentials: string
     serverError: string
+    activationCodeLabel: string
+    activationCodePlaceholder: string
+    activationCodeRequired: string
   }
 > = {
   ar: {
     emailAlreadyExists: "هذا البريد الإلكتروني مسجل بالفعل. يرجى الانتقال إلى تبويب «تسجيل الدخول».",
     invalidCredentials: "البريد الإلكتروني أو كلمة المرور غير صحيحة، أو أن الحساب غير مسجل.",
     serverError: "تعذر الاتصال بخادم InsightFlow. يرجى المحاولة مرة أخرى.",
+    activationCodeLabel: "كود التفعيل (Activation Code)",
+    activationCodePlaceholder: "مثال: IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "يرجى إدخال كود التفعيل الصحيح لإنشاء الحساب.",
   },
   en: {
     emailAlreadyExists: "This email is already registered. Please switch to Sign In.",
     invalidCredentials: "Invalid email or password, or account does not exist.",
     serverError: "Unable to connect to InsightFlow server. Please try again.",
+    activationCodeLabel: "Activation Code",
+    activationCodePlaceholder: "e.g. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Please enter a valid activation code to create an account.",
   },
   de: {
     emailAlreadyExists: "Diese E-Mail-Adresse ist bereits registriert. Bitte melden Sie sich an.",
     invalidCredentials: "Ungültige E-Mail-Adresse oder falsches Passwort.",
     serverError: "Verbindung zum InsightFlow-Server fehlgeschlagen.",
+    activationCodeLabel: "Aktivierungscode",
+    activationCodePlaceholder: "z.B. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Bitte geben Sie einen gültigen Aktivierungscode ein.",
   },
   es: {
     emailAlreadyExists: "Este correo ya está registrado. Por favor, inicia sesión.",
     invalidCredentials: "Correo electrónico o contraseña incorrectos.",
     serverError: "No se pudo conectar con el servidor de InsightFlow.",
+    activationCodeLabel: "Código de activación",
+    activationCodePlaceholder: "ej. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Por favor ingresa un código de activación válido.",
   },
   it: {
     emailAlreadyExists: "Questa email è già registrata. Effettua l'accesso.",
     invalidCredentials: "Email o password non validi.",
     serverError: "Impossibile connettersi al server InsightFlow.",
+    activationCodeLabel: "Codice di attivazione",
+    activationCodePlaceholder: "es. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Inserisci un codice di attivazione valido.",
   },
   fr: {
     emailAlreadyExists: "Cet e-mail est déjà enregistré. Veuillez vous connecter.",
     invalidCredentials: "E-mail ou mot de passe incorrect.",
     serverError: "Impossible de se connecter au serveur InsightFlow.",
+    activationCodeLabel: "Code d'activation",
+    activationCodePlaceholder: "ex. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Veuillez entrer un code d'activation valide.",
   },
   ru: {
     emailAlreadyExists: "Этот адрес электронной почты уже зарегистрирован. Пожалуйста, войдите.",
     invalidCredentials: "Неверный адрес электронной почты или пароль.",
     serverError: "Не удалось подключиться к серверу InsightFlow.",
+    activationCodeLabel: "Код активации",
+    activationCodePlaceholder: "напр. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Пожалуйста, введите действительный код активации.",
   },
   tr: {
     emailAlreadyExists: "Bu e-posta adresi zaten kayıtlı. Lütfen giriş yapın.",
     invalidCredentials: "Geçersiz e-posta veya şifre.",
     serverError: "InsightFlow sunucusuna bağlanılamadı.",
+    activationCodeLabel: "Aktivasyon Kodu",
+    activationCodePlaceholder: "örn. IF-PRO-XXXX-XXXX",
+    activationCodeRequired: "Lütfen geçerli bir aktivasyon kodu girin.",
   },
 }
 
@@ -96,6 +123,7 @@ export function LoginForm() {
   const [fullName, setFullName] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [activationCode, setActivationCode] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -117,6 +145,7 @@ export function LoginForm() {
 
     const cleanEmail = email.trim()
     const cleanName = fullName.trim()
+    const cleanCode = activationCode.trim().toUpperCase()
 
     try {
       if (mode === "demo") {
@@ -136,6 +165,12 @@ export function LoginForm() {
         })
         await initializeUserVaultKey(res.email || cleanEmail || "demo_user")
       } else if (mode === "register") {
+        if (!cleanCode) {
+          setError(msg.activationCodeRequired)
+          setLoading(false)
+          return
+        }
+
         const localMatch = getStoredAccounts().find(
           (a) => a.email.toLowerCase() === cleanEmail.toLowerCase()
         )
@@ -152,6 +187,7 @@ export function LoginForm() {
             email: cleanEmail,
             password,
             confirmPassword: password,
+            activationCode: cleanCode,
           }),
         })
 
@@ -170,58 +206,28 @@ export function LoginForm() {
         })
         await initializeUserVaultKey(cleanEmail, password)
       } else {
-        try {
-          const res = await apiRequest<any>("/api/auth/login", {
-            method: "POST",
-            body: JSON.stringify({ email: cleanEmail, password }),
-          })
+        const res = await apiRequest<any>("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: cleanEmail, password }),
+        })
 
-          const existingLocal = getStoredAccounts().find(
-            (a) => a.email.toLowerCase() === cleanEmail.toLowerCase()
-          )
-          saveStoredAccount({
-            email: cleanEmail,
-            password,
-            fullName: res.fullName || existingLocal?.fullName || cleanEmail.split("@")[0],
-          })
+        const existingLocal = getStoredAccounts().find(
+          (a) => a.email.toLowerCase() === cleanEmail.toLowerCase()
+        )
+        saveStoredAccount({
+          email: cleanEmail,
+          password,
+          fullName: res.fullName || existingLocal?.fullName || cleanEmail.split("@")[0],
+        })
 
-          saveSession({
-            token: res.token,
-            userId: res.userId,
-            email: res.email || cleanEmail,
-            fullName: res.fullName || existingLocal?.fullName || cleanEmail.split("@")[0],
-            isDemo: false,
-          })
-          await initializeUserVaultKey(cleanEmail, password)
-        } catch (loginErr) {
-          const localMatch = getStoredAccounts().find(
-            (a) =>
-              a.email.toLowerCase() === cleanEmail.toLowerCase() &&
-              a.password === password
-          )
-
-          if (loginErr instanceof ApiError && loginErr.status === 401 && localMatch) {
-            const reSync = await apiRequest<any>("/api/auth/register", {
-              method: "POST",
-              body: JSON.stringify({
-                fullName: localMatch.fullName,
-                email: localMatch.email,
-                password: localMatch.password,
-                confirmPassword: localMatch.password,
-              }),
-            })
-            saveSession({
-              token: reSync.token,
-              userId: reSync.userId,
-              email: reSync.email || localMatch.email,
-              fullName: reSync.fullName || localMatch.fullName,
-              isDemo: false,
-            })
-            await initializeUserVaultKey(localMatch.email, localMatch.password)
-          } else {
-            throw loginErr
-          }
-        }
+        saveSession({
+          token: res.token,
+          userId: res.userId,
+          email: res.email || cleanEmail,
+          fullName: res.fullName || existingLocal?.fullName || cleanEmail.split("@")[0],
+          isDemo: false,
+        })
+        await initializeUserVaultKey(cleanEmail, password)
       }
 
       router.push("/dashboard")
@@ -357,6 +363,26 @@ export function LoginForm() {
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
+            </div>
+          </div>
+        )}
+
+        {mode === "register" && (
+          <div className="flex flex-col gap-2">
+            <label htmlFor="activationCode" className="text-sm font-medium">
+              {msg.activationCodeLabel}
+            </label>
+            <div className="relative">
+              <KeyRound className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                id="activationCode"
+                type="text"
+                required
+                value={activationCode}
+                onChange={(e) => setActivationCode(e.target.value.toUpperCase())}
+                placeholder={msg.activationCodePlaceholder}
+                className="h-11 w-full rounded-xl border border-input bg-secondary/50 ps-10 pe-3 font-mono text-sm uppercase tracking-wider outline-none transition-colors placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-muted-foreground/60 focus:border-ring focus:ring-2 focus:ring-ring/30"
+              />
             </div>
           </div>
         )}
