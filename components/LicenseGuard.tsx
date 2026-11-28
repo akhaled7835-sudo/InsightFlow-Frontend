@@ -18,6 +18,7 @@ type LicenseStatus = {
 const INSTAPAY_ADDRESS = "yourname@instapay"
 const WHATSAPP_NUMBER = "+201000000000"
 const LIFETIME_PRICE = "999 EGP / $29"
+const MASTER_ADMIN_EMAIL = "akhaled7835@gmail.com"
 
 export function LicenseGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
@@ -25,6 +26,7 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
 
   const [status, setStatus] = useState<LicenseStatus | null>(null)
   const [loading, setLoading] = useState(false)
+  const [isMasterAdmin, setIsMasterAdmin] = useState(false)
 
   // حالة إدخال كود التفعيل للعميل المنتهية فترته
   const [redeemCode, setRedeemCode] = useState("")
@@ -44,12 +46,20 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
     const session = getSession()
     if (!session?.token || session.isDemo) return
 
+    const emailMatch = session.email?.toLowerCase() === MASTER_ADMIN_EMAIL.toLowerCase()
+    if (emailMatch) {
+      setIsMasterAdmin(true)
+    }
+
     setLoading(true)
     try {
       const data = await apiRequest<LicenseStatus>("/api/auth/license-status", {
         method: "GET",
       })
       setStatus(data)
+      if (data.isAdmin || emailMatch) {
+        setIsMasterAdmin(true)
+      }
     } catch {
       // في حال فشل الطلب لا نوقف التطبيق إلا إذا رجع 402
     } finally {
@@ -132,7 +142,7 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
   }
 
   // شاشة القفل الكاملة (Paywall) عند انتهاء فترة التجربة (30 يوماً)
-  if (status && status.isExpired && !status.isLifetimePaid && !status.isAdmin) {
+  if (status && status.isExpired && !status.isLifetimePaid && !isMasterAdmin) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/95 p-4 backdrop-blur-md" dir="rtl">
         <div className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-2xl sm:p-8">
@@ -201,7 +211,7 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
   return (
     <>
       {/* شريط تنبيه الأيام المتبقية لمن دخل بكود تجريبي */}
-      {status && !status.isLifetimePaid && !status.isAdmin && !loading && (
+      {status && !status.isLifetimePaid && !isMasterAdmin && !loading && (
         <div className="flex flex-wrap items-center justify-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-200" dir="rtl">
           <Clock className="h-3.5 w-3.5 text-amber-400" />
           <span>
@@ -211,7 +221,7 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
       )}
 
       {/* زر لوحة التحكم السريعة في الأكواد (يظهر لك وحدك كمدير النظام) */}
-      {status?.isAdmin && (
+      {isMasterAdmin && (
         <div className="fixed bottom-4 end-4 z-40">
           <Button
             onClick={() => setShowAdminModal(true)}
@@ -224,7 +234,7 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
       )}
 
       {/* نافذة توليد الأكواد وتفعيل العملاء الخاصة بالمدير */}
-      {showAdminModal && status?.isAdmin && (
+      {showAdminModal && isMasterAdmin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" dir="rtl">
           <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">

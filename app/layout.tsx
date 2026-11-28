@@ -1,6 +1,7 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import { Inter } from 'next/font/google'
+import { LicenseGuard } from '@/components/LicenseGuard'
 import './globals.css'
 
 const inter = Inter({
@@ -29,7 +30,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} bg-background`}>
       <body className="font-sans antialiased">
-        {children}
+        <LicenseGuard>{children}</LicenseGuard>
         {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>
     </html>
