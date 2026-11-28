@@ -222,16 +222,19 @@ export function LicenseGuard({ children }: { children: React.ReactNode }) {
 
       {/* زر لوحة التحكم السريعة في الأكواد (يظهر لك وحدك كمدير النظام) */}
       {isMasterAdmin && (
-        <div className="fixed bottom-4 end-4 z-40">
-          <Button
+        <div className="fixed bottom-5 left-1/2 z-[9999] -translate-x-1/2">
+          <button
+            type="button"
             onClick={() => setShowAdminModal(true)}
-            className="gap-2 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xl hover:bg-emerald-500"
+            style={{ backgroundColor: "#059669", color: "#ffffff" }}
+            className="flex cursor-pointer items-center gap-2 rounded-full border border-emerald-300/40 px-5 py-2.5 text-xs font-bold shadow-2xl transition-transform hover:scale-105 active:scale-95"
           >
-            <ShieldCheck className="h-4 w-4" />
-            إدارة الأكواد والتفعيل
-          </Button>
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>إدارة الأكواد والتفعيل</span>
+          </button>
         </div>
       )}
+      )
 
       {/* نافذة توليد الأكواد وتفعيل العملاء الخاصة بالمدير */}
       {showAdminModal && isMasterAdmin && (
