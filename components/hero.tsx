@@ -30,16 +30,16 @@ export function Hero() {
           </p>
 
           <div className="animate-float-up mt-8 flex flex-col items-center gap-3 sm:flex-row">
-            <Link href="/login">
+            <Link href="/login?mode=register">
               <Button size="lg" className="bg-primary text-primary-foreground hover:bg-primary/90">
                 {t.startForFree}
                 <ArrowRight className="h-4 w-4" />
               </Button>
             </Link>
-            <Link href="/login">
+            <Link href="/login?mode=demo">
               <Button size="lg" variant="outline" className="border-border bg-card/40 text-foreground hover:bg-card">
                 <Play className="h-4 w-4" />
-                {t.watchDemo}
+                {t.tryLiveDemo}
               </Button>
             </Link>
           </div>
