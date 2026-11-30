@@ -11,10 +11,15 @@ const inter = Inter({
 })
 
 export const metadata: Metadata = {
-  title: 'InsightFlow — AI-Powered Analytics for Modern Teams',
+  applicationName: 'InsightFlow',
+  title: 'InsightFlow — AI-Powered Business Intelligence',
   description:
     'Upload Excel and CSV files, auto-clean your data, and get interactive dashboards, KPI visualizations, and AI-powered business insights in seconds.',
-  generator: 'v0.app',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'InsightFlow',
+  },
 }
 
 export const viewport: Viewport = {

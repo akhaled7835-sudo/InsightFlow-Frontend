@@ -1,15 +1,41 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { BarChart3, Menu, X } from 'lucide-react'
+import { BarChart3, Menu, X, Download } from 'lucide-react'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { useTranslation } from '@/lib/i18n'
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+
 export function Navbar() {
   const [open, setOpen] = useState(false)
-  const { t } = useTranslation()
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
+  const { t, lang } = useTranslation()
+
+  const installLabel = lang === 'ar' ? 'تثبيت التطبيق' : 'Install App'
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault()
+      setInstallPrompt(e as BeforeInstallPromptEvent)
+    }
+    window.addEventListener('beforeinstallprompt', handler)
+    return () => window.removeEventListener('beforeinstallprompt', handler)
+  }, [])
+
+  async function handleInstallApp() {
+    if (!installPrompt) return
+    await installPrompt.prompt()
+    const choice = await installPrompt.userChoice
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null)
+    }
+  }
 
   const links = [
     { label: t.features, href: '#features' },
@@ -43,12 +69,23 @@ export function Navbar() {
 
           <div className="hidden items-center gap-2 md:flex">
             <LanguageSwitcher />
+            {installPrompt && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleInstallApp}
+                className="gap-1.5 border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+              >
+                <Download className="h-4 w-4" />
+                {installLabel}
+              </Button>
+            )}
             <Link href="/login">
               <Button variant="ghost" className="text-muted-foreground hover:text-foreground">
                 {t.signIn}
               </Button>
             </Link>
-            <Link href="/login">
+            <Link href="/login?mode=demo">
               <Button className="bg-primary text-primary-foreground hover:bg-primary/90">
                 {t.tryLiveDemo}
               </Button>
@@ -82,10 +119,24 @@ export function Navbar() {
               </a>
             ))}
             <div className="mt-2 flex flex-col gap-2">
+              {installPrompt && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setOpen(false)
+                    handleInstallApp()
+                  }}
+                  className="w-full gap-1.5 border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                >
+                  <Download className="h-4 w-4" />
+                  {installLabel}
+                </Button>
+              )}
               <Link href="/login" onClick={() => setOpen(false)}>
                 <Button variant="ghost" className="w-full">{t.signIn}</Button>
               </Link>
-              <Link href="/login" onClick={() => setOpen(false)}>
+              <Link href="/login?mode=demo" onClick={() => setOpen(false)}>
                 <Button className="w-full bg-primary text-primary-foreground hover:bg-primary/90">
                   {t.tryLiveDemo}
                 </Button>
