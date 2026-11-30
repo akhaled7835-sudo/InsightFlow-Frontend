@@ -5,36 +5,36 @@ import { useTranslation } from "@/lib/i18n";
 
 const ZK_LABELS: Record<string, { title: string; subtitle: string }> = {
   ar: {
-    title: "حماية Zero-Knowledge مفعّلة (AES-256-GCM)",
-    subtitle: "تُشفّر بياناتك وتقاريرك في متصفحك بمفتاحك الخاص قبل الحفظ — لا يمكن لأي مطور أو جهة خارجية قراءتها.",
+    title: "حماية وتشفير البيانات مفعّل (AES-256 & HTTPS)",
+    subtitle: "بياناتك محمية بتشفير كامل أثناء النقل والتخزين مع عزل تام لمساحة عملك، وتُستخدم حصرياً لتحليل تقاريرك.",
   },
   en: {
-    title: "Zero-Knowledge Encryption Active (AES-256-GCM)",
-    subtitle: "Your datasets and reports are encrypted in your browser with your private key — unreadable by developers or third parties.",
+    title: "Data Encryption & Workspace Isolation Active (AES-256)",
+    subtitle: "Your datasets and reports are protected with full transit/storage encryption and strict workspace isolation, used solely for your analytics.",
   },
   de: {
-    title: "Zero-Knowledge-Verschlüsselung aktiv (AES-256-GCM)",
-    subtitle: "Ihre Daten werden im Browser mit Ihrem privaten Schlüssel verschlüsselt — für Entwickler nicht lesbar.",
+    title: "Datenverschlüsselung & Mandantentrennung aktiv (AES-256)",
+    subtitle: "Ihre Daten sind bei Übertragung und Speicherung verschlüsselt, strikt isoliert und werden ausschließlich für Ihre Analysen verwendet.",
   },
   es: {
-    title: "Cifrado Zero-Knowledge Activo (AES-256-GCM)",
-    subtitle: "Tus datos se cifran en tu navegador con tu clave privada; ni siquiera los desarrolladores pueden leerlos.",
+    title: "Cifrado de Datos y Aislamiento Activos (AES-256)",
+    subtitle: "Tus datos están protegidos con cifrado completo y aislamiento estricto por espacio de trabajo, usados únicamente para tus análisis.",
   },
   it: {
-    title: "Crittografia Zero-Knowledge Attiva (AES-256-GCM)",
-    subtitle: "I tuoi dati sono crittografati nel browser con la tua chiave privata — illeggibili per chiunque altro.",
+    title: "Crittografia Dati e Isolamento Attivi (AES-256)",
+    subtitle: "I tuoi dati sono protetti con crittografia completa e isolamento rigido dell'area di lavoro, usati solo per le tue analisi.",
   },
   fr: {
-    title: "Chiffrement Zero-Knowledge Actif (AES-256-GCM)",
-    subtitle: "Vos données sont chiffrées dans votre navigateur avec votre clé privée — illisibles par les développeurs.",
+    title: "Chiffrement des Données et Isolation Actifs (AES-256)",
+    subtitle: "Vos données sont protégées par un chiffrement complet et une isolation stricte par espace de travail, utilisées uniquement pour vos analyses.",
   },
   ru: {
-    title: "Шифрование Zero-Knowledge активно (AES-256-GCM)",
-    subtitle: "Ваши данные шифруются в браузере вашим личным ключом и недоступны для чтения разработчикам.",
+    title: "Шифрование данных и изоляция пространств активны (AES-256)",
+    subtitle: "Ваши данные защищены шифрованием при передаче и хранении со строгой изоляцией рабочего пространства и используются только для вашей аналитики.",
   },
   tr: {
-    title: "Zero-Knowledge Şifreleme Aktif (AES-256-GCM)",
-    subtitle: "Verileriniz tarayıcınızda özel anahtarınızla şifrelenir — geliştiriciler dahil kimse tarafından okunamaz.",
+    title: "Veri Şifreleme ve Çalışma Alanı İzolasyonu Aktif (AES-256)",
+    subtitle: "Verileriniz tam şifreleme ve sıkı çalışma alanı izolasyonu ile korunur ve yalnızca kendi analizleriniz için kullanılır.",
   },
 };
 
