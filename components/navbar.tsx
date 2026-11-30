@@ -15,11 +15,22 @@ interface BeforeInstallPromptEvent extends Event {
 export function Navbar() {
   const [open, setOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
+  const [isStandalone, setIsStandalone] = useState(false)
   const { t, lang } = useTranslation()
 
   const installLabel = lang === 'ar' ? 'تثبيت التطبيق' : 'Install App'
 
   useEffect(() => {
+    // 1. تسجيل الـ Service Worker لتفعيل التثبيت على سطح المكتب
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
+
+    // 2. إخفاء الزر إذا كان المستخدم يفتح البرنامج من تطبيق سطح المكتب المثبت بالفعل
+    if (window.matchMedia('(display-mode: standalone)').matches) {
+      setIsStandalone(true)
+    }
+
     const handler = (e: Event) => {
       e.preventDefault()
       setInstallPrompt(e as BeforeInstallPromptEvent)
@@ -29,11 +40,19 @@ export function Navbar() {
   }, [])
 
   async function handleInstallApp() {
-    if (!installPrompt) return
-    await installPrompt.prompt()
-    const choice = await installPrompt.userChoice
-    if (choice.outcome === 'accepted') {
-      setInstallPrompt(null)
+    if (installPrompt) {
+      await installPrompt.prompt()
+      const choice = await installPrompt.userChoice
+      if (choice.outcome === 'accepted') {
+        setInstallPrompt(null)
+        setIsStandalone(true)
+      }
+    } else {
+      alert(
+        lang === 'ar'
+          ? 'لتثبيت InsightFlow على سطح المكتب:\nاضغط على أيقونة التثبيت (شاشة وبها سهم) في أقصى يمين شريط عنوان المتصفح، أو اختر من قائمة المتصفح (⋮) -> تثبيت التطبيق (Install InsightFlow).'
+          : 'To install InsightFlow on your desktop:\nClick the Install icon in the right side of your browser address bar, or open the browser menu (⋮) -> Install InsightFlow.'
+      )
     }
   }
 
@@ -69,7 +88,7 @@ export function Navbar() {
 
           <div className="hidden items-center gap-2 md:flex">
             <LanguageSwitcher />
-            {installPrompt && (
+            {!isStandalone && (
               <Button
                 type="button"
                 variant="outline"
@@ -119,7 +138,7 @@ export function Navbar() {
               </a>
             ))}
             <div className="mt-2 flex flex-col gap-2">
-              {installPrompt && (
+              {!isStandalone && (
                 <Button
                   type="button"
                   variant="outline"
