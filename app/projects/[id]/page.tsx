@@ -63,6 +63,42 @@ type SmartVisualWidget =
       metrics: Array<{ label: string; value: number; pct: number; isNegative: boolean }>
     }
 
+/**
+ * تقريب وتنسيق الأرقام الكبيرة بشكل أنيق (مثل 10.84M أو 694.6K) مع ضبط علامة السالب
+ */
+function formatCompactNumber(val: number | string): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim()
+    if (trimmed.endsWith('%')) return trimmed
+    // تصحيح علامة السالب إذا كانت في نهاية الرقم مثل 1,802,663-
+    const hasTrailingMinus = trimmed.endsWith('-')
+    const normalizedStr = hasTrailingMinus
+      ? `-${trimmed.slice(0, -1)}`
+      : trimmed
+    const parsed = Number(normalizedStr.replace(/,/g, ''))
+    if (isNaN(parsed)) return trimmed
+    val = parsed
+  }
+
+  const isNeg = val < 0
+  const abs = Math.abs(val)
+  const sign = isNeg ? '-' : ''
+
+  if (abs >= 1_000_000_000) {
+    return `${sign}${(abs / 1_000_000_000).toFixed(2).replace(/\.00$/, '')}B`
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}${(abs / 1_000_000).toFixed(2).replace(/\.00$/, '')}M`
+  }
+  if (abs >= 10_000) {
+    return `${sign}${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`
+  }
+  if (abs >= 1_000) {
+    return `${sign}${Math.round(abs).toLocaleString('en-US')}`
+  }
+  return `${sign}${Number(abs.toFixed(2)).toLocaleString('en-US')}`
+}
+
 const PROJECT_DASH_LOCALES: Record<
   string,
   {
@@ -552,7 +588,11 @@ export default function ProjectDashboardPage() {
               insights: insightsList,
               smartKpis: localMatch?.smartKpis ?? rf.smartKpis,
               smartWidgets: localMatch?.smartWidgets ?? rf.smartWidgets,
-              uploadedAt: localMatch?.uploadedAt || rf.uploadedAt || rf.createdAt || new Date().toISOString(),
+              uploadedAt:
+                localMatch?.uploadedAt ||
+                rf.uploadedAt ||
+                rf.createdAt ||
+                new Date().toISOString(),
             }
           })
         )
@@ -646,7 +686,6 @@ export default function ProjectDashboardPage() {
   }, [activeDataset, rawInsights])
 
   const { smartWidgets, businessKpis } = useMemo(() => {
-    // استخدام المؤشرات والرسوم البيانية الذكية المحسوبة بدقة من الملف مباشرة إن وجدت
     if (
       Array.isArray(activeDataset?.smartKpis) &&
       activeDataset.smartKpis.length > 0 &&
@@ -725,7 +764,7 @@ export default function ProjectDashboardPage() {
         if (kpis.length < 2) {
           kpis.push({
             title: `${L.avgPrefix} ${topLabel}`,
-            value: topVal.toLocaleString('en-US'),
+            value: formatCompactNumber(topVal),
             change: changeStr,
             isNegative: false,
             sparkline: 'M2 25 L20 20 L38 14 L56 16 L78 5',
@@ -852,7 +891,7 @@ export default function ProjectDashboardPage() {
         const peak = Math.max(...extractedBarsForDistribution.map((p) => p.value))
         kpis.push({
           title: L.peakAvgKpi,
-          value: peak.toLocaleString('en-US'),
+          value: formatCompactNumber(peak),
           change: L.peakBadge,
           isNegative: false,
           sparkline: 'M2 26 L22 21 L44 13 L62 15 L78 3',
@@ -979,6 +1018,7 @@ export default function ProjectDashboardPage() {
             {businessKpis.map((kpi: any, idx: number) => (
               <div
                 key={idx}
+                title={String(kpi.value)}
                 className="group relative overflow-hidden rounded-2xl border border-border bg-card/50 p-5 transition-all hover:border-primary/50 hover:bg-card/80"
               >
                 <div className="flex items-center justify-between">
@@ -1003,7 +1043,9 @@ export default function ProjectDashboardPage() {
                 </div>
                 <div className="mt-4 flex items-end justify-between">
                   <svg
-                    className={`h-8 w-20 ${kpi.isNegative ? 'text-red-400' : 'text-emerald-400'}`}
+                    className={`h-8 w-20 shrink-0 ${
+                      kpi.isNegative ? 'text-red-400' : 'text-emerald-400'
+                    }`}
                     viewBox="0 0 80 30"
                     fill="none"
                   >
@@ -1016,8 +1058,10 @@ export default function ProjectDashboardPage() {
                     />
                   </svg>
                   <div className="text-end">
-                    <p className="text-2xl font-bold tracking-tight">{kpi.value}</p>
-                    <p className="max-w-[140px] truncate text-xs text-muted-foreground">
+                    <p dir="ltr" className="text-2xl font-bold tracking-tight">
+                      {formatCompactNumber(kpi.value)}
+                    </p>
+                    <p className="max-w-[145px] truncate text-xs text-muted-foreground">
                       {kpi.title}
                     </p>
                   </div>
@@ -1111,7 +1155,6 @@ export default function ProjectDashboardPage() {
                         {[0, 0.25, 0.5, 0.75, 1].map((r, i) => {
                           const y = h - padY - r * (h - padY * 2)
                           const val = Math.round(r * maxV)
-                          const labelVal = val >= 1000000 ? `${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `${Math.round(val / 1000)}K` : `${val}`
                           return (
                             <g key={i}>
                               <line
@@ -1130,7 +1173,7 @@ export default function ProjectDashboardPage() {
                                 opacity="0.45"
                                 className="text-[10px]"
                               >
-                                {labelVal}
+                                {formatCompactNumber(val)}
                               </text>
                             </g>
                           )
@@ -1214,7 +1257,7 @@ export default function ProjectDashboardPage() {
 
                       {hoveredPt && (
                         <div
-                          className="pointer-events-none absolute top-3 z-20 min-w-[175px] -translate-x-1/2 rounded-xl border border-border bg-slate-950/95 p-3 shadow-2xl backdrop-blur-md"
+                          className="pointer-events-none absolute top-3 z-20 min-w-[185px] -translate-x-1/2 rounded-xl border border-border bg-slate-950/95 p-3 shadow-2xl backdrop-blur-md"
                           style={{ left: `${(hoveredPt.x / w) * 100}%` }}
                         >
                           <p className="mb-1.5 text-end text-xs font-bold text-foreground">
@@ -1222,7 +1265,7 @@ export default function ProjectDashboardPage() {
                           </p>
                           <div className="space-y-1 text-xs">
                             <div className="flex items-center justify-between gap-4">
-                              <span className="font-bold text-slate-300">
+                              <span dir="ltr" className="font-bold text-slate-300">
                                 {hoveredPt.benchmark.toLocaleString('en-US')}
                               </span>
                               <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -1231,7 +1274,7 @@ export default function ProjectDashboardPage() {
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-4">
-                              <span className="font-bold text-primary">
+                              <span dir="ltr" className="font-bold text-primary">
                                 {hoveredPt.actual.toLocaleString('en-US')}
                               </span>
                               <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -1345,8 +1388,8 @@ export default function ProjectDashboardPage() {
                         <div className="pointer-events-none absolute flex flex-col items-center text-center">
                           <span className="text-base font-bold">
                             {activeHoverIdx === 1
-                              ? widget.secondaryCount.toLocaleString('en-US')
-                              : widget.primaryCount.toLocaleString('en-US')}
+                              ? formatCompactNumber(widget.secondaryCount)
+                              : formatCompactNumber(widget.primaryCount)}
                           </span>
                           <span className="text-[10px] text-muted-foreground">
                             {L.recordsUnit}
@@ -1420,6 +1463,7 @@ export default function ProjectDashboardPage() {
                         return (
                           <div
                             key={idx}
+                            title={bar.value.toLocaleString('en-US')}
                             onMouseEnter={() =>
                               setHoveredWidgetPoint({ widgetId: widget.id, index: idx })
                             }
@@ -1427,13 +1471,16 @@ export default function ProjectDashboardPage() {
                             className="flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-2"
                           >
                             <span
+                              dir="ltr"
                               className={`rounded-md px-2 py-0.5 text-xs font-bold transition-all ${
                                 isHov
                                   ? 'bg-primary text-primary-foreground shadow'
                                   : 'text-foreground'
                               }`}
                             >
-                              {bar.value.toLocaleString('en-US')}
+                              {isHov
+                                ? bar.value.toLocaleString('en-US')
+                                : formatCompactNumber(bar.value)}
                             </span>
                             <div className="flex w-full max-w-[64px] flex-1 items-end">
                               <div
@@ -1472,14 +1519,15 @@ export default function ProjectDashboardPage() {
 
                     <div className="space-y-4 rounded-xl border border-border/50 bg-background/40 p-4">
                       {widget.metrics.map((m, i) => (
-                        <div key={i}>
+                        <div key={i} title={m.value.toLocaleString('en-US')}>
                           <div className="mb-1.5 flex items-center justify-between text-xs">
                             <span
+                              dir="ltr"
                               className={`font-bold ${
                                 m.isNegative ? 'text-red-400' : 'text-primary'
                               }`}
                             >
-                              {m.value.toLocaleString('en-US')}
+                              {formatCompactNumber(m.value)}
                             </span>
                             <span className="font-medium text-muted-foreground">{m.label}</span>
                           </div>
