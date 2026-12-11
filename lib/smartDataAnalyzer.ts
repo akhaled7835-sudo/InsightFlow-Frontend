@@ -82,7 +82,7 @@ function isNumericValue(val: any): boolean {
 }
 
 function isIdentifierColumn(colName: string): boolean {
-  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id)$|_id$|_code$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|رقم_الموظف|كود|الكود|الرقم_القومي/i.test(
+  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم\s*الوظيفي|رقم\s*وظيفي|رقم\s*الموظف|كود|الكود|الرقم\s*القومي|رقم\s*قومي|بطاقة/i.test(
     colName.trim()
   )
 }
