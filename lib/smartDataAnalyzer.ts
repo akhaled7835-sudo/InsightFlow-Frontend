@@ -82,7 +82,7 @@ function isNumericValue(val: any): boolean {
 }
 
 function isIdentifierColumn(colName: string): boolean {
-  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم\s*الوظيفي|رقم\s*وظيفي|رقم\s*الموظف|كود|الكود|الرقم\s*القومي|رقم\s*قومي|بطاقة/i.test(
+  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id|projectid|project_id)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم\s*الوظيفي|رقم\s*وظيفي|رقم\s*الموظف|كود|الكود|الرقم\s*القومي|رقم\s*قومي|بطاقة/i.test(
     colName.trim()
   )
 }
@@ -120,7 +120,319 @@ export async function analyzeSpreadsheetClientSide(
     return { rowCount: 0, columnCount: 0, columnNames: [], sampleRows: [], kpis: [], widgets: [], insights: [] }
   }
 
-  // اكتشاف الأعمدة المالية والتشغيلية تلقائياً (عربي + إنجليزي)
+  let missingValuesCount = 0
+  for (const r of rows) {
+    for (const col of columnNames) {
+      if (r[col] === null || r[col] === undefined || String(r[col]).trim() === '') {
+        missingValuesCount++
+      }
+    }
+  }
+
+  // =========================================================================
+  // 1. وضع تحليل محفظة مشاريع المقاولات والإنشاءات (Construction Portfolio)
+  // =========================================================================
+  const budgetCol = findColumn(columnNames, [/^budget$|planned_cost|plannedcost|ميزانية|الميزانية|التكلفة_المخططة/i])
+  const actualCostCol = findColumn(columnNames, [/^actualcost$|actual_cost|التكلفة_الفعلية|تكلفة_فعلية/i])
+  const plannedDurCol = findColumn(columnNames, [/plannedduration|planned_duration|المدة_المخططة/i])
+  const actualDurCol = findColumn(columnNames, [/actualduration|actual_duration|المدة_الفعلية/i])
+  const delayFlagCol = findColumn(columnNames, [/^delay$|is_delayed|تأخير|متأخر/i])
+  const overrunFlagCol = findColumn(columnNames, [/^costoverrun$|cost_overrun|تجاوز_الميزانية/i])
+  const contractorCol = findColumn(columnNames, [/contractor|subcontractor|مقاول|المقاول/i])
+  const projTypeCol = findColumn(columnNames, [/projecttype|project_type|نوع_المشروع/i])
+  const regionCol = findColumn(columnNames, [/region|city|location|منطقة|المنطقة|مدينة/i])
+  const permitsCol = findColumn(columnNames, [/permitsdelay|permits_delay|تأخر_التراخيص/i])
+  const safetyCol = findColumn(columnNames, [/safetyincidents|safety_incidents|حوادث_السلامة/i])
+
+  if (budgetCol && actualCostCol) {
+    let totalBudget = 0
+    let totalActualCost = 0
+    let overrunProjectsCount = 0
+    let delayedProjectsCount = 0
+    let totalDelayDays = 0
+    let totalPermitsDelay = 0
+    let totalSafetyIncidents = 0
+
+    const byType = new Map<string, { count: number; budget: number; actual: number; overrunPctSum: number }>()
+    const byContractor = new Map<string, { count: number; budget: number; actual: number; delayed: number }>()
+    const byRegion = new Map<string, { count: number; budget: number; actual: number }>()
+
+    for (const r of rows) {
+      const b = toNum(r[budgetCol])
+      const ac = toNum(r[actualCostCol])
+      totalBudget += b
+      totalActualCost += ac
+
+      const isOverrun = overrunFlagCol ? toNum(r[overrunFlagCol]) === 1 : ac > b
+      if (isOverrun) overrunProjectsCount++
+
+      const pDur = plannedDurCol ? toNum(r[plannedDurCol]) : 0
+      const aDur = actualDurCol ? toNum(r[actualDurCol]) : 0
+      const isDelayed = delayFlagCol ? toNum(r[delayFlagCol]) === 1 : aDur > pDur
+      if (isDelayed) delayedProjectsCount++
+      if (aDur > pDur) totalDelayDays += aDur - pDur
+
+      if (permitsCol) totalPermitsDelay += toNum(r[permitsCol])
+      if (safetyCol) totalSafetyIncidents += toNum(r[safetyCol])
+
+      if (projTypeCol && r[projTypeCol]) {
+        const key = String(r[projTypeCol]).trim()
+        const curr = byType.get(key) || { count: 0, budget: 0, actual: 0, overrunPctSum: 0 }
+        curr.count++
+        curr.budget += b
+        curr.actual += ac
+        curr.overrunPctSum += b > 0 ? ((ac - b) / b) * 100 : 0
+        byType.set(key, curr)
+      }
+
+      if (contractorCol && r[contractorCol]) {
+        const key = String(r[contractorCol]).trim()
+        const curr = byContractor.get(key) || { count: 0, budget: 0, actual: 0, delayed: 0 }
+        curr.count++
+        curr.budget += b
+        curr.actual += ac
+        if (isDelayed) curr.delayed++
+        byContractor.set(key, curr)
+      }
+
+      if (regionCol && r[regionCol]) {
+        const key = String(r[regionCol]).trim()
+        const curr = byRegion.get(key) || { count: 0, budget: 0, actual: 0 }
+        curr.count++
+        curr.budget += b
+        curr.actual += ac
+        byRegion.set(key, curr)
+      }
+    }
+
+    const totalVariance = totalActualCost - totalBudget
+    const variancePct = totalBudget > 0 ? ((totalVariance / totalBudget) * 100).toFixed(1) : '0.0'
+    const delayRatePct = ((delayedProjectsCount / rowCount) * 100).toFixed(1)
+    const overrunRatePct = ((overrunProjectsCount / rowCount) * 100).toFixed(1)
+
+    const kpis: SmartKpi[] = [
+      {
+        title: isAr ? 'إجمالي الميزانيات المعتمدة' : 'Total Approved Budget',
+        value: fmtNum(totalBudget, 0),
+        change: `${fmtNum(rowCount)} ${isAr ? 'مشروع هندسي' : 'projects'}`,
+        isNegative: false,
+        sparkline: 'M2 25 L20 20 L38 14 L56 16 L78 5',
+        icon: 'layers',
+      },
+      {
+        title: isAr ? 'إجمالي التكلفة الفعلية' : 'Total Actual Cost',
+        value: fmtNum(totalActualCost, 0),
+        change: `${Number(variancePct) >= 0 ? '+' : ''}${variancePct}% ${isAr ? 'انحراف' : 'variance'}`,
+        isNegative: totalVariance > 0,
+        sparkline: 'M2 24 L22 18 L44 12 L62 10 L78 4',
+        icon: 'trend',
+      },
+      {
+        title: isAr ? 'صافي تجاوز الميزانيات' : 'Total Cost Overrun',
+        value: `${totalVariance > 0 ? '+' : ''}${fmtNum(totalVariance, 0)}`,
+        change: `${overrunProjectsCount} ${isAr ? 'مشروع متجاوز' : 'over-budget'} (${overrunRatePct}%)`,
+        isNegative: totalVariance > 0,
+        sparkline: 'M2 8 L20 14 L40 18 L60 22 L78 27',
+        icon: 'target',
+      },
+      {
+        title: isAr ? 'نسبة المشاريع المتأخرة' : 'Schedule Delay Rate',
+        value: `${delayRatePct}%`,
+        change: `${delayedProjectsCount} ${isAr ? 'مشروع متأخر زمنياً' : 'delayed projects'}`,
+        isNegative: Number(delayRatePct) > 40,
+        sparkline: 'M2 20 L25 18 L45 12 L65 8 L78 4',
+        icon: 'award',
+      },
+    ]
+
+    const widgets: SmartChartWidget[] = []
+    const insights: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }> = []
+
+    const completenessPct = (((rowCount * columnCount - missingValuesCount) / (rowCount * columnCount)) * 100).toFixed(0)
+    insights.push({
+      title: isAr ? `اكتمال بيانات محفظة المشاريع بنسبة ${completenessPct}%` : `Portfolio Data Completeness: ${completenessPct}%`,
+      description: isAr
+        ? `تم تحليل (${fmtNum(rowCount)}) مشروع إنشائي عبر (${columnCount}) مؤشر هندسي ومالي وزمني لتمكين الإدارة العليا من متابعة الأداء الكلي.`
+        : `Analyzed (${fmtNum(rowCount)}) construction projects across (${columnCount}) financial and schedule KPIs.`,
+      severity: 'positive',
+    })
+
+    if (totalVariance > 0) {
+      insights.push({
+        title: isAr
+          ? `تنبيه مالي: تجاوز الميزانية في ${overrunRatePct}% من المشاريع`
+          : `Budget Risk: ${overrunRatePct}% of Projects Over Budget`,
+        description: isAr
+          ? `بلغت التكلفة الفعلية للمحفظة ${fmtNum(totalActualCost, 0)} مقابل ميزانية مخططة ${fmtNum(totalBudget, 0)}، بفارق تجاوز قدره ${fmtNum(totalVariance, 0)} (+${variancePct}%). التوصية: تفعيل ضوابط أوامر التغيير (Client Changes) ومراجعة عقود توريد المواد ذات التضخم المرتفع.`
+          : `Actual portfolio cost reached ${fmtNum(totalActualCost, 0)} vs ${fmtNum(totalBudget, 0)} budget (+${variancePct}% overrun). Recommendation: Enforce strict change-order governance and lock supplier material rates.`,
+        severity: 'danger',
+      })
+    }
+
+    if (delayedProjectsCount > 0) {
+      const avgDelay = Math.round(totalDelayDays / Math.max(delayedProjectsCount, 1))
+      const avgPermits = Math.round(totalPermitsDelay / rowCount)
+      insights.push({
+        title: isAr
+          ? `مخاطر الجدول الزمني: تأخر ${delayRatePct}% من المشاريع بمتوسط ${avgDelay} يوم`
+          : `Schedule Risk: ${delayRatePct}% Projects Delayed (Avg ${avgDelay} Days)`,
+        description: isAr
+          ? `تأخر تنفيذ ${fmtNum(delayedProjectsCount)} مشروع عن المدة المخططة، مع متوسط تأخير في استخراج التراخيص يبلغ ${avgPermits} يوماً وإجمالي ${fmtNum(totalSafetyIncidents)} حادث سلامة مسجل. التوصية: البدء المبكر في إجراءات التراخيص وتكثيف رقابة السلامة المهنية في المواقع المعقدة.`
+          : `${fmtNum(delayedProjectsCount)} projects missed planned schedules (avg ${avgDelay} days delay, avg ${avgPermits} days permit delay, ${fmtNum(totalSafetyIncidents)} safety incidents). Recommendation: Fast-track permitting and tighten site safety audits.`,
+        severity: 'danger',
+      })
+    }
+
+    // 1. رسم خطي: الميزانية المخططة مقابل التكلفة الفعلية حسب نوع المشروع
+    if (byType.size > 0) {
+      const sortedTypes = Array.from(byType.entries()).sort((a, b) => b[1].actual - a[1].actual)
+      const topType = sortedTypes[0]!
+      const lowType = sortedTypes[sortedTypes.length - 1]!
+      const topTypeShare = Math.round((topType[1].count / rowCount) * 100)
+
+      widgets.push({
+        id: 'const-type-trend',
+        chartType: 'trend_line',
+        title: isAr ? 'التكلفة الفعلية مقابل الميزانية حسب نوع المشروع' : 'Actual Cost vs Planned Budget by Project Type',
+        subtitle: isAr ? 'مقارنة الإنفاق الفعلي (الخط الأزرق) بالميزانية المعتمدة (الخط المتقطع)' : 'Actual expenditure vs approved budget per sector',
+        points: sortedTypes.map(([label, st]) => ({
+          label,
+          actual: Math.round(st.actual),
+          benchmark: Math.round(st.budget),
+        })),
+        changePct: `+${variancePct}%`,
+        isNegative: totalVariance > 0,
+      })
+
+      widgets.push({
+        id: 'const-type-donut',
+        chartType: 'donut_share',
+        title: isAr ? 'توزيع محفظة المشاريع حسب النوع' : 'Portfolio Share by Project Type',
+        subtitle: isAr
+          ? `تمثل مشاريع (${topType[0]}) نسبة ${topTypeShare}% (${topType[1].count} مشروع)`
+          : `(${topType[0]}) represents ${topTypeShare}% (${topType[1].count} projects)`,
+        primaryLabel: topType[0],
+        primaryCount: topType[1].count,
+        secondaryCount: rowCount - topType[1].count,
+        percentage: topTypeShare,
+      })
+
+      if (sortedTypes.length >= 2) {
+        const diffPct = lowType[1].actual > 0 ? Math.round(((topType[1].actual - lowType[1].actual) / lowType[1].actual) * 100) : 100
+        widgets.push({
+          id: 'const-type-comp',
+          chartType: 'comparison_bar',
+          title: isAr
+            ? `مقارنة حجم الإنفاق: ${topType[0]} مقابل ${lowType[0]}`
+            : `Expenditure Gap: ${topType[0]} vs ${lowType[0]}`,
+          subtitle: isAr ? 'مقارنة إجمالي التكلفة الفعلية بين أعلى وأقل قطاع إنشائي' : 'Actual cost comparison between highest and lowest sectors',
+          items: [
+            { label: topType[0], value: Math.round(topType[1].actual) },
+            { label: lowType[0], value: Math.round(lowType[1].actual) },
+          ],
+          changePct: `+${diffPct}%`,
+          isNegative: false,
+        })
+      }
+    }
+
+    // 2. تحليل أداء المقاولين (Contractors)
+    if (byContractor.size > 0) {
+      const sortedContractors = Array.from(byContractor.entries()).sort((a, b) => b[1].actual - a[1].actual)
+      const topC = sortedContractors[0]!
+      const lowC = sortedContractors[sortedContractors.length - 1]!
+      const topCShare = Math.round((topC[1].count / rowCount) * 100)
+
+      widgets.push({
+        id: 'const-contractor-donut',
+        chartType: 'donut_share',
+        title: isAr ? 'توزيع المشاريع على المقاولين' : 'Project Allocation by Contractor',
+        subtitle: isAr
+          ? `ينفذ المقاول (${topC[0]}) نسبة ${topCShare}% (${topC[1].count} مشروع) من المحفظة`
+          : `(${topC[0]}) executes ${topCShare}% (${topC[1].count} projects)`,
+        primaryLabel: topC[0],
+        primaryCount: topC[1].count,
+        secondaryCount: rowCount - topC[1].count,
+        percentage: topCShare,
+      })
+
+      if (sortedContractors.length >= 2) {
+        const diffPct = lowC[1].actual > 0 ? Math.round(((topC[1].actual - lowC[1].actual) / lowC[1].actual) * 100) : 100
+        widgets.push({
+          id: 'const-contractor-comp',
+          chartType: 'comparison_bar',
+          title: isAr
+            ? `مقارنة حجم عقود المقاولين: ${topC[0]} مقابل ${lowC[0]}`
+            : `Contractor Volume: ${topC[0]} vs ${lowC[0]}`,
+          subtitle: isAr ? 'مقارنة إجمالي التكلفة الفعلية للمشاريع المنفذة لكل مقاول' : 'Total actual project value per contractor',
+          items: [
+            { label: topC[0], value: Math.round(topC[1].actual) },
+            { label: lowC[0], value: Math.round(lowC[1].actual) },
+          ],
+          changePct: `+${diffPct}%`,
+          isNegative: false,
+        })
+
+        // تحديد المقاول الأكثر تجاوزاً للميزانية
+        const worstOverrunC = [...sortedContractors].sort(
+          (a, b) => (b[1].actual - b[1].budget) / Math.max(b[1].budget, 1) - (a[1].actual - a[1].budget) / Math.max(a[1].budget, 1)
+        )[0]!
+        const worstPct = (((worstOverrunC[1].actual - worstOverrunC[1].budget) / Math.max(worstOverrunC[1].budget, 1)) * 100).toFixed(1)
+
+        insights.push({
+          title: isAr
+            ? `تقييم أداء المقاولين: (${worstOverrunC[0]}) الأعلى انحرافاً في التكلفة (+${worstPct}%)`
+            : `Contractor Audit: (${worstOverrunC[0]}) Highest Cost Variance (+${worstPct}%)`,
+          description: isAr
+            ? `سجل المقاول '${worstOverrunC[0]}' أعلى نسبة تجاوز عن الميزانية بواقع +${worstPct}% عبر ${worstOverrunC[1].count} مشروع (منها ${worstOverrunC[1].delayed} مشروع متأخر)، بينما يتصدر '${topC[0]}' حجم الأعمال المنفذة بإجمالي ${fmtNum(topC[1].actual, 0)}. التوصية: ربط صرف المستخلصات للمقاول '${worstOverrunC[0]}' بتحقيق مستهدفات الجدول الزمني والتكلفة.`
+            : `'${worstOverrunC[0]}' recorded a +${worstPct}% cost overrun across ${worstOverrunC[1].count} projects (${worstOverrunC[1].delayed} delayed). Recommendation: Tie milestone payments to schedule and budget compliance.`,
+          severity: 'warning',
+        })
+      }
+    }
+
+    // 3. ملخص الميزانية والتجاوزات المالية للمحفظة
+    widgets.push({
+      id: 'const-financial-summary',
+      chartType: 'metric_distribution',
+      title: isAr ? 'الملخص المالي لمحفظة المشاريع' : 'Executive Portfolio Financial Summary',
+      subtitle: isAr ? 'مقارنة الميزانية المخططة والتكلفة الفعلية وقيمة التجاوز المالي' : 'Comparison of approved budget, actual cost, and net overrun',
+      metrics: [
+        { label: isAr ? 'إجمالي الميزانية المعتمدة' : 'Approved Budget', value: Math.round(totalBudget), pct: Math.min(100, Math.round((totalBudget / Math.max(totalActualCost, 1)) * 100)), isNegative: false },
+        { label: isAr ? 'إجمالي التكلفة الفعلية' : 'Total Actual Cost', value: Math.round(totalActualCost), pct: 100, isNegative: false },
+        { label: isAr ? 'صافي تجاوز التكاليف' : 'Net Cost Overrun', value: Math.round(Math.abs(totalVariance)), pct: Math.min(100, Math.max(12, Math.round((Math.abs(totalVariance) / Math.max(totalActualCost, 1)) * 100))), isNegative: totalVariance > 0 },
+      ],
+    })
+
+    if (byRegion.size > 0) {
+      const sortedReg = Array.from(byRegion.entries()).sort((a, b) => b[1].actual - a[1].actual)
+      const topReg = sortedReg[0]!
+      const lowReg = sortedReg[sortedReg.length - 1]!
+      insights.push({
+        title: isAr
+          ? `التوزيع الجغرافي: (${topReg[0]}) تستحوذ على أعلى إنفاق إنشائي`
+          : `Regional Footprint: (${topReg[0]}) Leads Construction Spend`,
+        description: isAr
+          ? `تتركز أعلى تكلفة تنفيذ في منطقة '${topReg[0]}' بإجمالي ${fmtNum(topReg[1].actual, 0)} عبر ${topReg[1].count} مشروع، مقارنة بـ ${fmtNum(lowReg[1].actual, 0)} في منطقة '${lowReg[0]}'. التوصية: تعزيز الرقابة الميدانية وسلاسل الإمداد في '${topReg[0]}'.`
+          : `'${topReg[0]}' accounts for ${fmtNum(topReg[1].actual, 0)} across ${topReg[1].count} projects vs ${fmtNum(lowReg[1].actual, 0)} in '${lowReg[0]}'. Recommendation: Strengthen regional supply-chain oversight in '${topReg[0]}'.`,
+        severity: 'positive',
+      })
+    }
+
+    return {
+      rowCount,
+      columnCount,
+      columnNames,
+      sampleRows,
+      kpis: kpis.slice(0, 4),
+      widgets,
+      insights,
+    }
+  }
+
+  // =========================================================================
+  // 2. وضع تحليل المبيعات والتجارة والتجزئة (Sales / Retail / FMCG)
+  // =========================================================================
   const volCol = findColumn(columnNames, [/sales_volume|volume|qty|quantity|units|كمية|الكمية|مبيعات_الكمية/i])
   const priceCol = findColumn(columnNames, [/^price$|unit_price|selling_price|سعر|السعر/i])
   const salesCol = findColumn(columnNames, [/^sales$|revenue|total_sales|amount|إيراد|ايراد|مبيعات/i])
@@ -145,18 +457,11 @@ export async function analyzeSpreadsheetClientSide(
   let criticalStockoutCount = 0
   let leadTimeRiskCount = 0
   let overstockCount = 0
-  let missingValuesCount = 0
 
   const catStats = new Map<string, { count: number; volume: number; revenue: number; profit: number; priceSum: number; lossCount: number }>()
   const locStats = new Map<string, { count: number; volume: number; revenue: number; profit: number; priceSum: number; lossCount: number }>()
 
   for (const r of rows) {
-    for (const col of columnNames) {
-      if (r[col] === null || r[col] === undefined || String(r[col]).trim() === '') {
-        missingValuesCount++
-      }
-    }
-
     const vol = volCol ? toNum(r[volCol]) : 1
     const price = priceCol ? toNum(r[priceCol]) : 0
     const unitCost = costCol ? toNum(r[costCol]) : 0
@@ -219,7 +524,6 @@ export async function analyzeSpreadsheetClientSide(
   const insights: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }> = []
   const isFinancialDataset = totalRevenue > 0 || Boolean(costCol) || Boolean(profitCol)
 
-  // تحليل جميع الأعمدة غير المعرّفات لاستخدامها في البيانات الإدارية والعامة
   const numericCols: Array<{ name: string; sum: number; avg: number; max: number; min: number }> = []
   const categoricalCols: Array<{
     name: string
@@ -256,7 +560,6 @@ export async function analyzeSpreadsheetClientSide(
     }
   }
 
-  // 1. بطاقات KPIs للملفات المالية
   if (isFinancialDataset) {
     if (totalRevenue > 0) {
       kpis.push({
@@ -305,7 +608,7 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
   } else {
-    // 2. بطاقات KPIs للملفات الإدارية / HR / العامة (بدون عمود المسلسل)
+    // 3. وضع البيانات الإدارية / HR / العامة
     kpis.push({
       title: isAr ? 'إجمالي السجلات المحللة' : 'Total Analyzed Records',
       value: fmtNum(rowCount),
@@ -354,7 +657,6 @@ export async function analyzeSpreadsheetClientSide(
     })
   }
 
-  // 3. الرؤى التنفيذية وتنبيهات المخاطر
   const completenessPct = (((rowCount * columnCount - missingValuesCount) / (rowCount * columnCount)) * 100).toFixed(0)
   insights.push({
     title: isAr ? `اكتمال البيانات بنسبة ${completenessPct}%` : `Data Completeness: ${completenessPct}%`,
@@ -386,7 +688,6 @@ export async function analyzeSpreadsheetClientSide(
     })
   }
 
-  // 4. تحليل الفئات المالية (إذا كان الملف مالياً)
   if (isFinancialDataset && catStats.size > 0) {
     const sortedByProfit = Array.from(catStats.entries()).sort((a, b) => b[1].profit - a[1].profit)
     const sortedByCount = Array.from(catStats.entries()).sort((a, b) => b[1].count - a[1].count)
@@ -457,7 +758,6 @@ export async function analyzeSpreadsheetClientSide(
     })
   }
 
-  // 5. تحليل المناطق المالية (إذا كان الملف مالياً)
   if (isFinancialDataset && locStats.size > 0) {
     const sortedLocs = Array.from(locStats.entries()).sort((a, b) => b[1].profit - a[1].profit)
     const topLoc = sortedLocs[0]!
@@ -515,7 +815,6 @@ export async function analyzeSpreadsheetClientSide(
     }
   }
 
-  // 6. تحليل شامل لجميع الأبعاد التصنيفية في الملفات الإدارية / HR / العامة (الوظيفة، الموقع، المؤهل، إلخ)
   if (!isFinancialDataset && categoricalCols.length > 0) {
     const primaryCat = categoricalCols[0]!
     const avgCount = Math.round(rowCount / primaryCat.counts.length)
@@ -536,7 +835,6 @@ export async function analyzeSpreadsheetClientSide(
       isNegative: false,
     })
 
-    // توليد Donut + Comparison + Insight وتوصية مستقلة لكل عمود تصنيفي مهم (حتى 4 أبعاد)
     categoricalCols.slice(0, 4).forEach((cc, colIdx) => {
       const topItem = cc.counts[0]!
       const lowItem = cc.counts[cc.counts.length - 1]!
@@ -622,7 +920,6 @@ export async function analyzeSpreadsheetClientSide(
     }
   }
 
-  // 7. بطاقة ملخص المؤشرات المالية الشاملة للملفات المالية
   if (isFinancialDataset) {
     const summaryBars: Array<{ label: string; value: number; pct: number; isNegative: boolean }> = []
     if (totalRevenue > 0) summaryBars.push({ label: isAr ? 'إجمالي الإيرادات' : 'Total Revenue', value: Math.round(totalRevenue), pct: 100, isNegative: false })
