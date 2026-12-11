@@ -81,6 +81,12 @@ function isNumericValue(val: any): boolean {
   return cleaned !== '' && !isNaN(Number(cleaned))
 }
 
+function isIdentifierColumn(colName: string): boolean {
+  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id)$|_id$|_code$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|رقم_الموظف|كود|الكود|الرقم_القومي/i.test(
+    colName.trim()
+  )
+}
+
 function fmtNum(n: number, decimals = 0): string {
   return n.toLocaleString('en-US', {
     minimumFractionDigits: decimals,
@@ -123,10 +129,10 @@ export async function analyzeSpreadsheetClientSide(
   const stockCol = findColumn(columnNames, [/stock_level|stock|inventory|مخزون|المخزون|رصيد/i])
   const leadCol = findColumn(columnNames, [/lead_time|replenishment|توريد|مدة_التوريد/i])
   const catCol = findColumn(columnNames, [
-    /product_category|category|product|item|job|role|title|department|qualification|education|degree|فئة|الفئة|صنف|الصنف|منتج|وظيفة|الوظيفة|مسمى|قسم|القسم|مؤهل|المؤهل/i,
+    /product_category|category|product|item|job|role|title|department|فئة|الفئة|صنف|الصنف|منتج|وظيفة|الوظيفة|مسمى|قسم|القسم/i,
   ])
   const locCol = findColumn(columnNames, [
-    /store_location|location|region|city|branch|governorate|area|منطقة|المنطقة|فرع|الفرع|مدينة|المدينة|محافظة/i,
+    /store_location|location|site|region|city|branch|governorate|area|موقع|الموقع|منطقة|المنطقة|فرع|الفرع|مدينة|المدينة|محافظة/i,
   ])
 
   let totalRevenue = 0
@@ -213,55 +219,7 @@ export async function analyzeSpreadsheetClientSide(
   const insights: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }> = []
   const isFinancialDataset = totalRevenue > 0 || Boolean(costCol) || Boolean(profitCol)
 
-  // 1. بطاقات KPIs المالية إذا كان الملف مالياً/مبيعات
-  if (totalRevenue > 0) {
-    kpis.push({
-      title: isAr ? 'إجمالي الإيرادات' : 'Total Revenue',
-      value: fmtNum(totalRevenue, 0),
-      change: totalVolume > 0 ? `${fmtNum(totalVolume, 0)} ${isAr ? 'وحدة' : 'units'}` : `${fmtNum(rowCount)} ${isAr ? 'سجل' : 'rows'}`,
-      isNegative: false,
-      sparkline: 'M2 25 L20 20 L38 14 L56 16 L78 5',
-      icon: 'trend',
-    })
-  }
-
-  if (costCol || profitCol) {
-    const marginPct = totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100).toFixed(1) : '0.0'
-    kpis.push({
-      title: isAr ? 'صافي الربح الإجمالي' : 'Net Profit',
-      value: fmtNum(totalProfit, 0),
-      change: `${isAr ? 'هامش' : 'Margin'} ${marginPct}%`,
-      isNegative: totalProfit < 0,
-      sparkline: 'M2 26 L22 21 L44 13 L62 15 L78 3',
-      icon: 'award',
-    })
-  }
-
-  if (lossCount > 0) {
-    const lossPct = ((lossCount / rowCount) * 100).toFixed(1)
-    kpis.push({
-      title: isAr ? 'خسائر البيع تحت التكلفة' : 'Pricing Loss Leakage',
-      value: `-${fmtNum(totalLossAmount, 0)}`,
-      change: `${lossCount} ${isAr ? 'صفقة خاسرة' : 'loss rows'} (${lossPct}%)`,
-      isNegative: true,
-      sparkline: 'M2 6 L20 12 L40 16 L60 22 L78 27',
-      icon: 'target',
-    })
-  }
-
-  if (stockCol && stockoutRiskCount > 0) {
-    const stockRiskPct = ((stockoutRiskCount / rowCount) * 100).toFixed(1)
-    kpis.push({
-      title: isAr ? 'مخاطر عجز المخزون' : 'Stockout Risk Rate',
-      value: `${stockRiskPct}%`,
-      change: `${stockoutRiskCount} ${isAr ? 'حالة عجز' : 'deficit days'}`,
-      isNegative: Number(stockRiskPct) > 30,
-      sparkline: 'M2 20 L25 18 L45 12 L65 8 L78 4',
-      icon: 'layers',
-    })
-  }
-
-  // 2. إذا كان الملف إداري / HR / عام (بدون إيرادات وتكاليف)، نكتشف أهم الأعمدة الرقمية والنصية ونبني KPIs شارحة
+  // تحليل جميع الأعمدة غير المعرّفات لاستخدامها في البيانات الإدارية والعامة
   const numericCols: Array<{ name: string; sum: number; avg: number; max: number; min: number }> = []
   const categoricalCols: Array<{
     name: string
@@ -269,36 +227,85 @@ export async function analyzeSpreadsheetClientSide(
     uniqueCount: number
   }> = []
 
-  if (!isFinancialDataset) {
-    for (const col of columnNames) {
-      // استبعاد أعمدة المعرفات والتسلسل والهواتف
-      if (/^id$|_id$|code|phone|mobile|tel|هاتف|موبايل|رقم|كود|تسلسل/i.test(col.trim())) continue
+  for (const col of columnNames) {
+    if (isIdentifierColumn(col)) continue
 
-      const nonNullVals = rows.map((r) => r[col]).filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
-      if (nonNullVals.length === 0) continue
+    const nonNullVals = rows
+      .map((r) => r[col])
+      .filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
+    if (nonNullVals.length === 0) continue
 
-      const numRatio = nonNullVals.filter((v) => isNumericValue(v)).length / nonNullVals.length
-      if (numRatio >= 0.8) {
-        const nums = nonNullVals.map((v) => toNum(v))
-        const sum = nums.reduce((a, b) => a + b, 0)
-        const avg = sum / nums.length
-        const max = Math.max(...nums)
-        const min = Math.min(...nums)
-        numericCols.push({ name: col, sum, avg, max, min })
-      } else {
-        const freq = new Map<string, number>()
-        nonNullVals.forEach((v) => {
-          const k = String(v).trim()
-          freq.set(k, (freq.get(k) || 0) + 1)
-        })
-        if (freq.size >= 2 && freq.size <= Math.max(15, Math.floor(rowCount * 0.6))) {
-          const sorted = Array.from(freq.entries()).sort((a, b) => b[1] - a[1])
-          categoricalCols.push({ name: col, counts: sorted, uniqueCount: freq.size })
-        }
+    const numRatio = nonNullVals.filter((v) => isNumericValue(v)).length / nonNullVals.length
+    if (numRatio >= 0.8) {
+      const nums = nonNullVals.map((v) => toNum(v))
+      const sum = nums.reduce((a, b) => a + b, 0)
+      const avg = sum / nums.length
+      const max = Math.max(...nums)
+      const min = Math.min(...nums)
+      numericCols.push({ name: col, sum, avg, max, min })
+    } else {
+      const freq = new Map<string, number>()
+      nonNullVals.forEach((v) => {
+        const k = String(v).trim()
+        freq.set(k, (freq.get(k) || 0) + 1)
+      })
+      if (freq.size >= 2 && freq.size <= Math.max(15, Math.floor(rowCount * 0.6))) {
+        const sorted = Array.from(freq.entries()).sort((a, b) => b[1] - a[1])
+        categoricalCols.push({ name: col, counts: sorted, uniqueCount: freq.size })
       }
     }
+  }
 
-    // بناء KPIs معبرة للبيانات الإدارية / العامة
+  // 1. بطاقات KPIs للملفات المالية
+  if (isFinancialDataset) {
+    if (totalRevenue > 0) {
+      kpis.push({
+        title: isAr ? 'إجمالي الإيرادات' : 'Total Revenue',
+        value: fmtNum(totalRevenue, 0),
+        change: totalVolume > 0 ? `${fmtNum(totalVolume, 0)} ${isAr ? 'وحدة' : 'units'}` : `${fmtNum(rowCount)} ${isAr ? 'سجل' : 'rows'}`,
+        isNegative: false,
+        sparkline: 'M2 25 L20 20 L38 14 L56 16 L78 5',
+        icon: 'trend',
+      })
+    }
+
+    if (costCol || profitCol) {
+      const marginPct = totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100).toFixed(1) : '0.0'
+      kpis.push({
+        title: isAr ? 'صافي الربح الإجمالي' : 'Net Profit',
+        value: fmtNum(totalProfit, 0),
+        change: `${isAr ? 'هامش' : 'Margin'} ${marginPct}%`,
+        isNegative: totalProfit < 0,
+        sparkline: 'M2 26 L22 21 L44 13 L62 15 L78 3',
+        icon: 'award',
+      })
+    }
+
+    if (lossCount > 0) {
+      const lossPct = ((lossCount / rowCount) * 100).toFixed(1)
+      kpis.push({
+        title: isAr ? 'خسائر البيع تحت التكلفة' : 'Pricing Loss Leakage',
+        value: `-${fmtNum(totalLossAmount, 0)}`,
+        change: `${lossCount} ${isAr ? 'صفقة خاسرة' : 'loss rows'} (${lossPct}%)`,
+        isNegative: true,
+        sparkline: 'M2 6 L20 12 L40 16 L60 22 L78 27',
+        icon: 'target',
+      })
+    }
+
+    if (stockCol && stockoutRiskCount > 0) {
+      const stockRiskPct = ((stockoutRiskCount / rowCount) * 100).toFixed(1)
+      kpis.push({
+        title: isAr ? 'مخاطر عجز المخزون' : 'Stockout Risk Rate',
+        value: `${stockRiskPct}%`,
+        change: `${stockoutRiskCount} ${isAr ? 'حالة عجز' : 'deficit days'}`,
+        isNegative: Number(stockRiskPct) > 30,
+        sparkline: 'M2 20 L25 18 L45 12 L65 8 L78 4',
+        icon: 'layers',
+      })
+    }
+  } else {
+    // 2. بطاقات KPIs للملفات الإدارية / HR / العامة (بدون عمود المسلسل)
     kpis.push({
       title: isAr ? 'إجمالي السجلات المحللة' : 'Total Analyzed Records',
       value: fmtNum(rowCount),
@@ -320,7 +327,8 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    categoricalCols.slice(0, 2).forEach((cc, idx) => {
+    categoricalCols.slice(0, 3).forEach((cc, idx) => {
+      if (kpis.length >= 4) return
       const top = cc.counts[0]!
       const pct = Math.round((top[1] / rowCount) * 100)
       kpis.push({
@@ -334,7 +342,6 @@ export async function analyzeSpreadsheetClientSide(
     })
   }
 
-  // استكمال 4 بطاقات KPI كحد أدنى
   if (kpis.length < 4) {
     const completenessVal = (((rowCount * columnCount - missingValuesCount) / (rowCount * columnCount)) * 100).toFixed(0)
     kpis.push({
@@ -347,12 +354,12 @@ export async function analyzeSpreadsheetClientSide(
     })
   }
 
-  // 3. توليد الرؤى التنفيذية وتنبيهات المخاطر الدقيقة
+  // 3. الرؤى التنفيذية وتنبيهات المخاطر
   const completenessPct = (((rowCount * columnCount - missingValuesCount) / (rowCount * columnCount)) * 100).toFixed(0)
   insights.push({
     title: isAr ? `اكتمال البيانات بنسبة ${completenessPct}%` : `Data Completeness: ${completenessPct}%`,
     description: isAr
-      ? `تم فحص (${fmtNum(rowCount)}) سجل عبر (${columnCount}) أعمدة بنجاح، مما يضمن دقة المؤشرات المستخرجة.`
+      ? `تم فحص (${fmtNum(rowCount)}) سجل عبر (${columnCount}) أعمدة بنجاح، مما يضمن موثوقية عالية للقرارات المبنية على هذا التقرير.`
       : `Analyzed (${fmtNum(rowCount)}) records across (${columnCount}) columns with ${completenessPct}% completeness.`,
     severity: 'positive',
   })
@@ -379,30 +386,29 @@ export async function analyzeSpreadsheetClientSide(
     })
   }
 
-  // 4. تحليل الفئات (Product_Category أو الوظيفة/القسم)
-  if (catStats.size > 0) {
+  // 4. تحليل الفئات المالية (إذا كان الملف مالياً)
+  if (isFinancialDataset && catStats.size > 0) {
     const sortedByProfit = Array.from(catStats.entries()).sort((a, b) => b[1].profit - a[1].profit)
     const sortedByCount = Array.from(catStats.entries()).sort((a, b) => b[1].count - a[1].count)
     const topProfitCat = sortedByProfit[0]!
     const lowProfitCat = sortedByProfit[sortedByProfit.length - 1]!
     const topCountCat = sortedByCount[0]!
-    const lowCountCat = sortedByCount[sortedByCount.length - 1]!
     const topSharePct = Math.round((topCountCat[1].count / rowCount) * 100)
 
     widgets.push({
       id: 'cat-donut',
       chartType: 'donut_share',
-      title: isAr ? `توزيع السجلات حسب (${catCol})` : `Distribution by (${catCol})`,
+      title: isAr ? `توزيع الحصص حسب (${catCol})` : `Share Distribution by (${catCol})`,
       subtitle: isAr
-        ? `تمثل فئة (${topCountCat[0]}) نسبة ${topSharePct}% (${topCountCat[1].count} سجل) من الإجمالي`
-        : `(${topCountCat[0]}) accounts for ${topSharePct}% (${topCountCat[1].count} records) of total`,
+        ? `استحواذ فئة (${topCountCat[0]}) على ${topSharePct}% من إجمالي العمليات`
+        : `(${topCountCat[0]}) accounts for ${topSharePct}% of total records`,
       primaryLabel: topCountCat[0],
       primaryCount: topCountCat[1].count,
       secondaryCount: rowCount - topCountCat[1].count,
       percentage: topSharePct,
     })
 
-    if (isFinancialDataset && sortedByProfit.length >= 2) {
+    if (sortedByProfit.length >= 2) {
       const diffPct =
         lowProfitCat[1].profit > 0
           ? Math.round(((topProfitCat[1].profit - lowProfitCat[1].profit) / lowProfitCat[1].profit) * 100)
@@ -434,57 +440,26 @@ export async function analyzeSpreadsheetClientSide(
           : `'${topProfitCat[0]}' generated the highest net profit (${fmtNum(topProfitCat[1].profit, 0)}), while '${lowProfitCat[0]}' lagged at ${fmtNum(lowProfitCat[1].profit, 0)} with ${lowProfitCat[1].lossCount} loss rows. Recommendation: Reprice '${lowProfitCat[0]}' items.`,
         severity: 'positive',
       })
-
-      widgets.unshift({
-        id: 'cat-trajectory',
-        chartType: 'trend_line',
-        title: isAr ? `مقارنة الإيرادات وصافي الربح حسب الفئات (${catCol})` : `Revenue vs Net Profit by (${catCol})`,
-        subtitle: isAr ? 'مقارنة إجمالي الإيرادات وصافي الربح لكل فئة منتجات' : 'Total revenue vs net profit across product categories',
-        points: sortedByProfit.map(([name, st]) => ({
-          label: name,
-          actual: Math.round(st.revenue),
-          benchmark: Math.round(st.profit),
-        })),
-        changePct: `${catStats.size} ${isAr ? 'فئات' : 'categories'}`,
-        isNegative: false,
-      })
-    } else if (sortedByCount.length >= 2) {
-      // عرض واضح ومفهوم للبيانات الإدارية/HR دون تكرار
-      const ratio = lowCountCat[1].count > 0 ? Math.round(((topCountCat[1].count - lowCountCat[1].count) / lowCountCat[1].count) * 100) : 100
-      widgets.push({
-        id: 'cat-count-comp',
-        chartType: 'comparison_bar',
-        title: isAr
-          ? `مقارنة أعداد (${catCol}): ${topCountCat[0]} مقابل ${lowCountCat[0]}`
-          : `Headcount Comparison (${catCol}): ${topCountCat[0]} vs ${lowCountCat[0]}`,
-        subtitle: isAr
-          ? `مقارنة بين الفئة الأكثر تمثيلاً (${topCountCat[1].count} سجل) والأقل تمثيلاً (${lowCountCat[1].count} سجل)`
-          : `Comparison between highest (${topCountCat[1].count}) and lowest (${lowCountCat[1].count}) segment`,
-        items: [
-          { label: topCountCat[0], value: topCountCat[1].count },
-          { label: lowCountCat[0], value: lowCountCat[1].count },
-        ],
-        changePct: `+${ratio}%`,
-        isNegative: false,
-      })
-
-      insights.push({
-        title: isAr
-          ? `تركّز التوزيع في (${catCol}): هيمنة فئة '${topCountCat[0]}'`
-          : `Distribution Concentration in (${catCol}): '${topCountCat[0]}' Dominates`,
-        description: isAr
-          ? `تستحوذ فئة '${topCountCat[0]}' على ${topSharePct}% من إجمالي السجلات (${topCountCat[1].count} من أصل ${rowCount}) مقارنة بـ ${lowCountCat[1].count} فقط لفئة '${lowCountCat[0]}'. التوصية: تقييم توازن التوزيع بين الفئات لتفادي الاعتماد المفرط على فئة واحدة.`
-          : `'${topCountCat[0]}' represents ${topSharePct}% (${topCountCat[1].count} of ${rowCount}) vs ${lowCountCat[1].count} for '${lowCountCat[0]}'. Recommendation: Review segment balance.`,
-        severity: topSharePct >= 80 ? 'danger' : 'warning',
-      })
     }
+
+    widgets.unshift({
+      id: 'cat-trajectory',
+      chartType: 'trend_line',
+      title: isAr ? `مقارنة الإيرادات وصافي الربح حسب الفئات (${catCol})` : `Revenue vs Net Profit by (${catCol})`,
+      subtitle: isAr ? 'مقارنة إجمالي الإيرادات وصافي الربح لكل فئة منتجات' : 'Total revenue vs net profit across product categories',
+      points: sortedByProfit.map(([name, st]) => ({
+        label: name,
+        actual: Math.round(st.revenue),
+        benchmark: Math.round(st.profit),
+      })),
+      changePct: `${catStats.size} ${isAr ? 'فئات' : 'categories'}`,
+      isNegative: false,
+    })
   }
 
-  // 5. تحليل المناطق / الفروع (Store_Location أو الفرع/المدينة) بشكل منفصل تماماً
-  if (locStats.size > 0) {
-    const sortedLocs = Array.from(locStats.entries()).sort((a, b) =>
-      isFinancialDataset ? b[1].profit - a[1].profit : b[1].count - a[1].count
-    )
+  // 5. تحليل المناطق المالية (إذا كان الملف مالياً)
+  if (isFinancialDataset && locStats.size > 0) {
+    const sortedLocs = Array.from(locStats.entries()).sort((a, b) => b[1].profit - a[1].profit)
     const topLoc = sortedLocs[0]!
     const lowLoc = sortedLocs[sortedLocs.length - 1]!
     const topLocShare = Math.round((topLoc[1].count / rowCount) * 100)
@@ -492,10 +467,10 @@ export async function analyzeSpreadsheetClientSide(
     widgets.push({
       id: 'loc-donut',
       chartType: 'donut_share',
-      title: isAr ? `توزيع السجلات حسب (${locCol})` : `Distribution by (${locCol})`,
+      title: isAr ? `توزيع الحصص حسب المناطق (${locCol})` : `Share Distribution by (${locCol})`,
       subtitle: isAr
-        ? `استحواذ (${topLoc[0]}) على ${topLocShare}% (${topLoc[1].count} سجل) من الإجمالي`
-        : `(${topLoc[0]}) accounts for ${topLocShare}% (${topLoc[1].count} records)`,
+        ? `استحواذ منطقة (${topLoc[0]}) على ${topLocShare}% من إجمالي العمليات`
+        : `(${topLoc[0]}) accounts for ${topLocShare}% of total records`,
       primaryLabel: topLoc[0],
       primaryCount: topLoc[1].count,
       secondaryCount: rowCount - topLoc[1].count,
@@ -503,82 +478,49 @@ export async function analyzeSpreadsheetClientSide(
     })
 
     if (sortedLocs.length >= 2) {
-      if (isFinancialDataset) {
-        const diffPct =
-          lowLoc[1].profit > 0
-            ? Math.round(((topLoc[1].profit - lowLoc[1].profit) / lowLoc[1].profit) * 100)
-            : 100
+      const diffPct =
+        lowLoc[1].profit > 0
+          ? Math.round(((topLoc[1].profit - lowLoc[1].profit) / lowLoc[1].profit) * 100)
+          : 100
 
-        widgets.push({
-          id: 'loc-profit-comp',
-          chartType: 'comparison_bar',
-          title: isAr
-            ? `مقارنة أرباح المناطق: ${topLoc[0]} مقابل ${lowLoc[0]}`
-            : `Location Profit: ${topLoc[0]} vs ${lowLoc[0]}`,
-          subtitle: isAr
-            ? `مقارنة صافي الربح المحقق بين أعلى منطقة وأقل منطقة`
-            : `Net profit comparison between top and bottom regions`,
-          items: [
-            { label: topLoc[0], value: Math.round(topLoc[1].profit) },
-            { label: lowLoc[0], value: Math.round(lowLoc[1].profit) },
-          ],
-          changePct: `+${diffPct}%`,
-          isNegative: false,
-        })
+      widgets.push({
+        id: 'loc-profit-comp',
+        chartType: 'comparison_bar',
+        title: isAr
+          ? `مقارنة أرباح المناطق: ${topLoc[0]} مقابل ${lowLoc[0]}`
+          : `Location Profit: ${topLoc[0]} vs ${lowLoc[0]}`,
+        subtitle: isAr
+          ? `مقارنة صافي الربح المحقق بين أعلى منطقة وأقل منطقة`
+          : `Net profit comparison between top and bottom regions`,
+        items: [
+          { label: topLoc[0], value: Math.round(topLoc[1].profit) },
+          { label: lowLoc[0], value: Math.round(lowLoc[1].profit) },
+        ],
+        changePct: `+${diffPct}%`,
+        isNegative: false,
+      })
 
-        const topMargin = topLoc[1].revenue > 0 ? ((topLoc[1].profit / topLoc[1].revenue) * 100).toFixed(1) : '0'
-        const lowMargin = lowLoc[1].revenue > 0 ? ((lowLoc[1].profit / lowLoc[1].revenue) * 100).toFixed(1) : '0'
+      const topMargin = topLoc[1].revenue > 0 ? ((topLoc[1].profit / topLoc[1].revenue) * 100).toFixed(1) : '0'
+      const lowMargin = lowLoc[1].revenue > 0 ? ((lowLoc[1].profit / lowLoc[1].revenue) * 100).toFixed(1) : '0'
 
-        insights.push({
-          title: isAr
-            ? `تحليل المناطق: (${topLoc[0]}) تتصدر بهوامش ربح ${topMargin}%`
-            : `Regional Analysis: (${topLoc[0]}) Leads with ${topMargin}% Margin`,
-          description: isAr
-            ? `حققت منطقة '${topLoc[0]}' أعلى صافي ربح بقيمة ${fmtNum(topLoc[1].profit, 0)} (هامش ${topMargin}%)، بينما انخفض هامش الربح في منطقة '${lowLoc[0]}' إلى ${lowMargin}% بإجمالي ربح ${fmtNum(lowLoc[1].profit, 0)}. التوصية: تقليل الخصومات العشوائية وتحسين تكاليف النقل في منطقة '${lowLoc[0]}'.`
-            : `'${topLoc[0]}' led net profit at ${fmtNum(topLoc[1].profit, 0)} (${topMargin}% margin), whereas '${lowLoc[0]}' dropped to ${lowMargin}% margin. Recommendation: Audit discounting in '${lowLoc[0]}'.`,
-          severity: 'warning',
-        })
-      } else {
-        const diffPct =
-          lowLoc[1].count > 0
-            ? Math.round(((topLoc[1].count - lowLoc[1].count) / lowLoc[1].count) * 100)
-            : 100
-
-        widgets.push({
-          id: 'loc-count-comp',
-          chartType: 'comparison_bar',
-          title: isAr
-            ? `مقارنة الفروع/المناطق (${locCol}): ${topLoc[0]} مقابل ${lowLoc[0]}`
-            : `Branch Comparison (${locCol}): ${topLoc[0]} vs ${lowLoc[0]}`,
-          subtitle: isAr
-            ? `مقارنة عدد السجلات بين أعلى فرع (${topLoc[1].count}) وأقل فرع (${lowLoc[1].count})`
-            : `Record count comparison between top (${topLoc[1].count}) and lowest (${lowLoc[1].count}) branch`,
-          items: [
-            { label: topLoc[0], value: topLoc[1].count },
-            { label: lowLoc[0], value: lowLoc[1].count },
-          ],
-          changePct: `+${diffPct}%`,
-          isNegative: false,
-        })
-
-        insights.push({
-          title: isAr
-            ? `التوزيع الجغرافي في (${locCol}): '${topLoc[0]}' في الصدارة`
-            : `Geographic Distribution (${locCol}): '${topLoc[0]}' Leads`,
-          description: isAr
-            ? `يضم '${topLoc[0]}' العدد الأكبر بواقع ${topLoc[1].count} سجل (${topLocShare}% من الإجمالي)، يليه باقي الفروع وصولاً إلى '${lowLoc[0]}' بواقع ${lowLoc[1].count} سجل. التوصية: دراسة الطاقة الاستيعابية وتوزيع الموارد بين الفروع.`
-            : `'${topLoc[0]}' holds ${topLoc[1].count} records (${topLocShare}%) vs ${lowLoc[1].count} in '${lowLoc[0]}'. Recommendation: Review resource allocation across branches.`,
-          severity: 'positive',
-        })
-      }
+      insights.push({
+        title: isAr
+          ? `تحليل المناطق: (${topLoc[0]}) تتصدر بهوامش ربح ${topMargin}%`
+          : `Regional Analysis: (${topLoc[0]}) Leads with ${topMargin}% Margin`,
+        description: isAr
+          ? `حققت منطقة '${topLoc[0]}' أعلى صافي ربح بقيمة ${fmtNum(topLoc[1].profit, 0)} (هامش ${topMargin}%)، بينما انخفض هامش الربح في منطقة '${lowLoc[0]}' إلى ${lowMargin}% بإجمالي ربح ${fmtNum(lowLoc[1].profit, 0)}. التوصية: تقليل الخصومات العشوائية وتحسين تكاليف النقل في منطقة '${lowLoc[0]}'.`
+          : `'${topLoc[0]}' led net profit at ${fmtNum(topLoc[1].profit, 0)} (${topMargin}% margin), whereas '${lowLoc[0]}' dropped to ${lowMargin}% margin. Recommendation: Audit discounting in '${lowLoc[0]}'.`,
+        severity: 'warning',
+      })
     }
   }
 
-  // 6. إضافة رسم خطي وملخص توزيع للبيانات الإدارية/HR إذا لم يكن هناك رسم خطي مالي
+  // 6. تحليل شامل لجميع الأبعاد التصنيفية في الملفات الإدارية / HR / العامة (الوظيفة، الموقع، المؤهل، إلخ)
   if (!isFinancialDataset && categoricalCols.length > 0) {
     const primaryCat = categoricalCols[0]!
     const avgCount = Math.round(rowCount / primaryCat.counts.length)
-    widgets.unshift({
+
+    widgets.push({
       id: 'general-cat-trend',
       chartType: 'trend_line',
       title: isAr ? `توزيع الأعداد عبر فئات (${primaryCat.name})` : `Count Distribution across (${primaryCat.name})`,
@@ -594,7 +536,69 @@ export async function analyzeSpreadsheetClientSide(
       isNegative: false,
     })
 
-    // ملخص توزيع لأهم الفئات عبر جميع الأعمدة التصنيفية
+    // توليد Donut + Comparison + Insight وتوصية مستقلة لكل عمود تصنيفي مهم (حتى 4 أبعاد)
+    categoricalCols.slice(0, 4).forEach((cc, colIdx) => {
+      const topItem = cc.counts[0]!
+      const lowItem = cc.counts[cc.counts.length - 1]!
+      const topPct = Math.round((topItem[1] / rowCount) * 100)
+      const diffPct = lowItem[1] > 0 ? Math.round(((topItem[1] - lowItem[1]) / lowItem[1]) * 100) : 100
+
+      widgets.push({
+        id: `cat-donut-${colIdx}`,
+        chartType: 'donut_share',
+        title: isAr ? `توزيع السجلات حسب (${cc.name})` : `Distribution by (${cc.name})`,
+        subtitle: isAr
+          ? `تمثل شريحة (${topItem[0]}) نسبة ${topPct}% (${topItem[1]} سجل) من الإجمالي`
+          : `(${topItem[0]}) represents ${topPct}% (${topItem[1]} records) of total`,
+        primaryLabel: topItem[0],
+        primaryCount: topItem[1],
+        secondaryCount: rowCount - topItem[1],
+        percentage: topPct,
+      })
+
+      if (cc.counts.length >= 2) {
+        widgets.push({
+          id: `cat-comp-${colIdx}`,
+          chartType: 'comparison_bar',
+          title: isAr
+            ? `مقارنة (${cc.name}): ${topItem[0]} مقابل ${lowItem[0]}`
+            : `Comparison (${cc.name}): ${topItem[0]} vs ${lowItem[0]}`,
+          subtitle: isAr
+            ? `الفارق بين الفئة الأعلى (${topItem[1]} سجل) والأقل (${lowItem[1]} سجل)`
+            : `Variance between highest (${topItem[1]}) and lowest (${lowItem[1]})`,
+          items: [
+            { label: topItem[0], value: topItem[1] },
+            { label: lowItem[0], value: lowItem[1] },
+          ],
+          changePct: `+${diffPct}%`,
+          isNegative: false,
+        })
+      }
+
+      const isHighConcentration = topPct >= 80
+      insights.push({
+        title: isAr
+          ? isHighConcentration
+            ? `تركّز مرتفع في (${cc.name}): هيمنة '${topItem[0]}' بنسبة ${topPct}%`
+            : `توزيع (${cc.name}): '${topItem[0]}' في الصدارة بنسبة ${topPct}%`
+          : isHighConcentration
+            ? `High Concentration in (${cc.name}): '${topItem[0]}' at ${topPct}%`
+            : `Distribution of (${cc.name}): '${topItem[0]}' Leads (${topPct}%)`,
+        description: isAr
+          ? `تستحوذ فئة '${topItem[0]}' على ${topItem[1]} سجل (${topPct}% من الإجمالي)، بينما سجلت '${lowItem[0]}' الحد الأدنى بواقع ${lowItem[1]} سجل عبر ${cc.uniqueCount} فئات مسجلة. التوصية: ${
+              isHighConcentration
+                ? `مراجعة التوازن الهيكلي في (${cc.name}) لتقليل الاعتماد المفرط على '${topItem[0]}' وتعزيز الفئات الأقل تمثيلاً.`
+                : `توجيه الموارد وبرامج التطوير بما يتناسب مع التوزيع الفعلي عبر فئات (${cc.name}).`
+            }`
+          : `'${topItem[0]}' accounts for ${topItem[1]} records (${topPct}%), while '${lowItem[0]}' had ${lowItem[1]} across ${cc.uniqueCount} segments. Recommendation: ${
+              isHighConcentration
+                ? `Rebalance (${cc.name}) structure to avoid over-reliance on '${topItem[0]}'.`
+                : `Align resource allocation with actual segment distribution across (${cc.name}).`
+            }`,
+        severity: isHighConcentration ? 'danger' : 'warning',
+      })
+    })
+
     const summaryBars: Array<{ label: string; value: number; pct: number; isNegative: boolean }> = []
     categoricalCols.slice(0, 4).forEach((cc) => {
       const top = cc.counts[0]!
