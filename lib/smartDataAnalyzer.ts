@@ -425,35 +425,58 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    // قراءة تنفيذية شاملة لكل مؤشرات ورسوم الداشبورد لمن يقرأ التقرير فقط
+   // قراءة تنفيذية منظمة: كل مؤشر في بطاقة مستقلة واضحة في بداية التقرير
     const topTypeEntry = Array.from(byType.entries()).sort((a, b) => b[1].actual - a[1].actual)[0]
     const lowTypeEntry = Array.from(byType.entries()).sort((a, b) => a[1].actual - b[1].actual)[0]
     const topContEntry = Array.from(byContractor.entries()).sort((a, b) => b[1].actual - a[1].actual)[0]
     const lowContEntry = Array.from(byContractor.entries()).sort((a, b) => a[1].actual - b[1].actual)[0]
 
-    insights.unshift({
-      title: isAr
-        ? 'الملخص التنفيذي للوحة التحكم: قراءة شاملة لأداء المحفظة'
-        : 'Executive Dashboard Summary: Complete Portfolio Readout',
-      description: isAr
-        ? `• الموقف المالي العام: تبلغ الميزانية المعتمدة للمحفظة ${fmtNum(totalBudget, 0)} مقابل تكلفة فعلية ${fmtNum(totalActualCost, 0)}، بصافي تجاوز قدره ${fmtNum(totalVariance, 0)} (+${variancePct}%) عبر ${overrunProjectsCount} مشروع (${overrunRatePct}%).\n` +
-          `• الموقف الزمني والتشغيلي: ${delayedProjectsCount} مشروع من أصل ${rowCount} (${delayRatePct}%) متأخر عن الجدول الزمني المخطط.\n` +
-          (topTypeEntry && lowTypeEntry
-            ? `• أداء القطاعات: تتصدر مشاريع '${topTypeEntry[0]}' حجم الإنفاق الفعلي بقيمة ${fmtNum(topTypeEntry[1].actual, 0)} (${Math.round((topTypeEntry[1].count / rowCount) * 100)}% من المشاريع)، تليها باقي القطاعات وصولاً إلى '${lowTypeEntry[0]}' بقيمة ${fmtNum(lowTypeEntry[1].actual, 0)}.\n`
-            : '') +
-          (topContEntry && lowContEntry
-            ? `• أداء المقاولين: يستحوذ المقاول '${topContEntry[0]}' على أعلى حجم عقود منفذة بقيمة ${fmtNum(topContEntry[1].actual, 0)} (${topContEntry[1].count} مشروع)، مقابل ${fmtNum(lowContEntry[1].actual, 0)} للمقاول '${lowContEntry[0]}'.`
-            : '')
-        : `• Financial Position: Total approved budget is ${fmtNum(totalBudget, 0)} vs ${fmtNum(totalActualCost, 0)} actual cost, resulting in a net overrun of ${fmtNum(totalVariance, 0)} (+${variancePct}%) across ${overrunProjectsCount} projects (${overrunRatePct}%).\n` +
-          `• Schedule Position: ${delayedProjectsCount} out of ${rowCount} projects (${delayRatePct}%) are behind schedule.\n` +
-          (topTypeEntry && lowTypeEntry
-            ? `• Sector Breakdown: '${topTypeEntry[0]}' leads actual expenditure at ${fmtNum(topTypeEntry[1].actual, 0)}, while '${lowTypeEntry[0]}' recorded ${fmtNum(lowTypeEntry[1].actual, 0)}.\n`
-            : '') +
-          (topContEntry && lowContEntry
-            ? `• Contractor Breakdown: '${topContEntry[0]}' holds the largest contract volume at ${fmtNum(topContEntry[1].actual, 0)} (${topContEntry[1].count} projects) vs ${fmtNum(lowContEntry[1].actual, 0)} for '${lowContEntry[0]}'.`
-            : ''),
-      severity: 'positive',
-    })
+    const dashboardCards: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }> = [
+      {
+        title: isAr
+          ? 'قراءة لوحة التحكم (1/4) — الموقف المالي العام للمحفظة'
+          : 'Dashboard Readout (1/4) — Overall Financial Position',
+        description: isAr
+          ? `تبلغ الميزانية المعتمدة للمحفظة ${fmtNum(totalBudget, 0)} مقابل تكلفة فعلية ${fmtNum(totalActualCost, 0)}، بصافي تجاوز قدره ${fmtNum(totalVariance, 0)} (+${variancePct}%) عبر ${fmtNum(overrunProjectsCount)} مشروع (${overrunRatePct}%).`
+          : `Total approved budget is ${fmtNum(totalBudget, 0)} vs ${fmtNum(totalActualCost, 0)} actual cost, resulting in a net overrun of ${fmtNum(totalVariance, 0)} (+${variancePct}%) across ${fmtNum(overrunProjectsCount)} projects (${overrunRatePct}%).`,
+        severity: totalVariance > 0 ? 'danger' : 'positive',
+      },
+      {
+        title: isAr
+          ? 'قراءة لوحة التحكم (2/4) — الموقف الزمني والتنفيذي'
+          : 'Dashboard Readout (2/4) — Schedule & Execution Status',
+        description: isAr
+          ? `يوجد ${fmtNum(delayedProjectsCount)} مشروع من أصل ${fmtNum(rowCount)} (${delayRatePct}%) متأخر عن الجدول الزمني المخطط للتسليم، بينما التزم ${fmtNum(rowCount - delayedProjectsCount)} مشروع بالجدول الزمني.`
+          : `${fmtNum(delayedProjectsCount)} out of ${fmtNum(rowCount)} projects (${delayRatePct}%) are behind schedule, while ${fmtNum(rowCount - delayedProjectsCount)} projects remained on schedule.`,
+        severity: Number(delayRatePct) > 40 ? 'warning' : 'positive',
+      },
+    ]
+
+    if (topTypeEntry && lowTypeEntry) {
+      dashboardCards.push({
+        title: isAr
+          ? 'قراءة لوحة التحكم (3/4) — توزيع الإنفاق حسب قطاعات المشاريع'
+          : 'Dashboard Readout (3/4) — Expenditure by Project Sector',
+        description: isAr
+          ? `تتصدر مشاريع '${topTypeEntry[0]}' حجم الإنفاق الفعلي بقيمة ${fmtNum(topTypeEntry[1].actual, 0)} (${Math.round((topTypeEntry[1].count / rowCount) * 100)}% من المشاريع)، تليها باقي القطاعات وصولاً إلى '${lowTypeEntry[0]}' بقيمة ${fmtNum(lowTypeEntry[1].actual, 0)}.`
+          : `'${topTypeEntry[0]}' leads actual expenditure at ${fmtNum(topTypeEntry[1].actual, 0)} (${Math.round((topTypeEntry[1].count / rowCount) * 100)}% of projects), down to '${lowTypeEntry[0]}' at ${fmtNum(lowTypeEntry[1].actual, 0)}.`,
+        severity: 'positive',
+      })
+    }
+
+    if (topContEntry && lowContEntry) {
+      dashboardCards.push({
+        title: isAr
+          ? 'قراءة لوحة التحكم (4/4) — مقارنة حجم عقود المقاولين'
+          : 'Dashboard Readout (4/4) — Contractor Volume Comparison',
+        description: isAr
+          ? `يستحوذ المقاول '${topContEntry[0]}' على أعلى حجم عقود منفذة بقيمة ${fmtNum(topContEntry[1].actual, 0)} (${topContEntry[1].count} مشروع)، مقابل ${fmtNum(lowContEntry[1].actual, 0)} للمقاول '${lowContEntry[0]}'.`
+          : `'${topContEntry[0]}' holds the largest executed volume at ${fmtNum(topContEntry[1].actual, 0)} (${topContEntry[1].count} projects), compared to ${fmtNum(lowContEntry[1].actual, 0)} for '${lowContEntry[0]}'.`,
+        severity: 'positive',
+      })
+    }
+
+    insights.unshift(...dashboardCards)
 
     return {
       rowCount,
