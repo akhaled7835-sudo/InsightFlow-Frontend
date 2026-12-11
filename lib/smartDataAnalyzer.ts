@@ -94,6 +94,16 @@ function fmtNum(n: number, decimals = 0): string {
   })
 }
 
+function sanitizeInsights(
+  list: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }>
+) {
+  return list.map((item) => ({
+    ...item,
+    title: item.title.replace(/%(\d+(?:\.\d+)?)%/g, '$1%').replace(/%{2,}/g, '%'),
+    description: item.description.replace(/%(\d+(?:\.\d+)?)%/g, '$1%').replace(/%{2,}/g, '%'),
+  }))
+}
+
 export async function analyzeSpreadsheetClientSide(
   file: File,
   lang: string = 'ar'
@@ -283,7 +293,6 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    // 1. رسم خطي: الميزانية المخططة مقابل التكلفة الفعلية حسب نوع المشروع
     if (byType.size > 0) {
       const sortedTypes = Array.from(byType.entries()).sort((a, b) => b[1].actual - a[1].actual)
       const topType = sortedTypes[0]!
@@ -336,7 +345,6 @@ export async function analyzeSpreadsheetClientSide(
       }
     }
 
-    // 2. تحليل أداء المقاولين (Contractors)
     if (byContractor.size > 0) {
       const sortedContractors = Array.from(byContractor.entries()).sort((a, b) => b[1].actual - a[1].actual)
       const topC = sortedContractors[0]!
@@ -373,7 +381,6 @@ export async function analyzeSpreadsheetClientSide(
           isNegative: false,
         })
 
-        // تحديد المقاول الأكثر تجاوزاً للميزانية
         const worstOverrunC = [...sortedContractors].sort(
           (a, b) => (b[1].actual - b[1].budget) / Math.max(b[1].budget, 1) - (a[1].actual - a[1].budget) / Math.max(a[1].budget, 1)
         )[0]!
@@ -391,7 +398,6 @@ export async function analyzeSpreadsheetClientSide(
       }
     }
 
-    // 3. ملخص الميزانية والتجاوزات المالية للمحفظة
     widgets.push({
       id: 'const-financial-summary',
       chartType: 'metric_distribution',
@@ -419,6 +425,36 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
+    // قراءة تنفيذية شاملة لكل مؤشرات ورسوم الداشبورد لمن يقرأ التقرير فقط
+    const topTypeEntry = Array.from(byType.entries()).sort((a, b) => b[1].actual - a[1].actual)[0]
+    const lowTypeEntry = Array.from(byType.entries()).sort((a, b) => a[1].actual - b[1].actual)[0]
+    const topContEntry = Array.from(byContractor.entries()).sort((a, b) => b[1].actual - a[1].actual)[0]
+    const lowContEntry = Array.from(byContractor.entries()).sort((a, b) => a[1].actual - b[1].actual)[0]
+
+    insights.unshift({
+      title: isAr
+        ? 'الملخص التنفيذي للوحة التحكم: قراءة شاملة لأداء المحفظة'
+        : 'Executive Dashboard Summary: Complete Portfolio Readout',
+      description: isAr
+        ? `• الموقف المالي العام: تبلغ الميزانية المعتمدة للمحفظة ${fmtNum(totalBudget, 0)} مقابل تكلفة فعلية ${fmtNum(totalActualCost, 0)}، بصافي تجاوز قدره ${fmtNum(totalVariance, 0)} (+${variancePct}%) عبر ${overrunProjectsCount} مشروع (${overrunRatePct}%).\n` +
+          `• الموقف الزمني والتشغيلي: ${delayedProjectsCount} مشروع من أصل ${rowCount} (${delayRatePct}%) متأخر عن الجدول الزمني المخطط.\n` +
+          (topTypeEntry && lowTypeEntry
+            ? `• أداء القطاعات: تتصدر مشاريع '${topTypeEntry[0]}' حجم الإنفاق الفعلي بقيمة ${fmtNum(topTypeEntry[1].actual, 0)} (${Math.round((topTypeEntry[1].count / rowCount) * 100)}% من المشاريع)، تليها باقي القطاعات وصولاً إلى '${lowTypeEntry[0]}' بقيمة ${fmtNum(lowTypeEntry[1].actual, 0)}.\n`
+            : '') +
+          (topContEntry && lowContEntry
+            ? `• أداء المقاولين: يستحوذ المقاول '${topContEntry[0]}' على أعلى حجم عقود منفذة بقيمة ${fmtNum(topContEntry[1].actual, 0)} (${topContEntry[1].count} مشروع)، مقابل ${fmtNum(lowContEntry[1].actual, 0)} للمقاول '${lowContEntry[0]}'.`
+            : '')
+        : `• Financial Position: Total approved budget is ${fmtNum(totalBudget, 0)} vs ${fmtNum(totalActualCost, 0)} actual cost, resulting in a net overrun of ${fmtNum(totalVariance, 0)} (+${variancePct}%) across ${overrunProjectsCount} projects (${overrunRatePct}%).\n` +
+          `• Schedule Position: ${delayedProjectsCount} out of ${rowCount} projects (${delayRatePct}%) are behind schedule.\n` +
+          (topTypeEntry && lowTypeEntry
+            ? `• Sector Breakdown: '${topTypeEntry[0]}' leads actual expenditure at ${fmtNum(topTypeEntry[1].actual, 0)}, while '${lowTypeEntry[0]}' recorded ${fmtNum(lowTypeEntry[1].actual, 0)}.\n`
+            : '') +
+          (topContEntry && lowContEntry
+            ? `• Contractor Breakdown: '${topContEntry[0]}' holds the largest contract volume at ${fmtNum(topContEntry[1].actual, 0)} (${topContEntry[1].count} projects) vs ${fmtNum(lowContEntry[1].actual, 0)} for '${lowContEntry[0]}'.`
+            : ''),
+      severity: 'positive',
+    })
+
     return {
       rowCount,
       columnCount,
@@ -426,7 +462,7 @@ export async function analyzeSpreadsheetClientSide(
       sampleRows,
       kpis: kpis.slice(0, 4),
       widgets,
-      insights,
+      insights: sanitizeInsights(insights),
     }
   }
 
@@ -938,6 +974,29 @@ export async function analyzeSpreadsheetClientSide(
     }
   }
 
+  // إضافة قراءة نصية شاملة لكل مؤشرات ورسوم الداشبورد في أعلى التقرير لأي نوع ملف
+  if (kpis.length > 0) {
+    const kpiSummaryLines = kpis
+      .map((k) => `• ${k.title}: ${k.value} (${k.change})`)
+      .join('\n')
+
+    const chartSummaryLines = widgets
+      .filter((w) => w.chartType === 'donut_share' || w.chartType === 'comparison_bar')
+      .slice(0, 3)
+      .map((w) => `• ${w.title}: ${w.subtitle}`)
+      .join('\n')
+
+    insights.unshift({
+      title: isAr
+        ? 'الملخص التنفيذي للوحة التحكم: قراءة شاملة للمؤشرات والرسوم البيانية'
+        : 'Executive Dashboard Summary: Complete Readout of KPIs & Charts',
+      description: isAr
+        ? `يُلخّص هذا القسم أهم الأرقام والمقارنات المعروضة في لوحة التحكم بلغة تنفيذية مباشرة:\n${kpiSummaryLines}${chartSummaryLines ? `\n${chartSummaryLines}` : ''}`
+        : `Plain-language executive readout of all dashboard KPIs and visual comparisons:\n${kpiSummaryLines}${chartSummaryLines ? `\n${chartSummaryLines}` : ''}`,
+      severity: 'positive',
+    })
+  }
+
   return {
     rowCount,
     columnCount,
@@ -945,6 +1004,6 @@ export async function analyzeSpreadsheetClientSide(
     sampleRows,
     kpis: kpis.slice(0, 4),
     widgets,
-    insights,
+    insights: sanitizeInsights(insights),
   }
 }

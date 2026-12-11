@@ -63,14 +63,10 @@ type SmartVisualWidget =
       metrics: Array<{ label: string; value: number; pct: number; isNegative: boolean }>
     }
 
-/**
- * تقريب وتنسيق الأرقام الكبيرة بشكل أنيق (مثل 10.84M أو 694.6K) مع ضبط علامة السالب
- */
 function formatCompactNumber(val: number | string): string {
   if (typeof val === 'string') {
     const trimmed = val.trim()
     if (trimmed.endsWith('%')) return trimmed
-    // تصحيح علامة السالب إذا كانت في نهاية الرقم مثل 1,802,663-
     const hasTrailingMinus = trimmed.endsWith('-')
     const normalizedStr = hasTrailingMinus
       ? `-${trimmed.slice(0, -1)}`
@@ -553,8 +549,7 @@ export default function ProjectDashboardPage() {
                 method: 'POST',
               }).catch(() => null)
 
-              const insRes = await apiRequest<any>(
-                `/api/analytics/datasets/${dsId}/insights`,
+              const insRes = await apiRequest<any>(`/api/analytics/datasets/${dsId}/insights`,
                 {
                   method: 'POST',
                   body: JSON.stringify({
@@ -1061,7 +1056,7 @@ export default function ProjectDashboardPage() {
                     <p dir="ltr" className="text-2xl font-bold tracking-tight">
                       {formatCompactNumber(kpi.value)}
                     </p>
-                    <p className="max-w-[145px] truncate text-xs text-muted-foreground">
+                    <p className="max-w-[155px] truncate text-xs text-muted-foreground">
                       {kpi.title}
                     </p>
                   </div>
@@ -1328,7 +1323,7 @@ export default function ProjectDashboardPage() {
                         >
                           <span className="font-bold text-foreground">{widget.percentage}%</span>
                           <span className="flex items-center gap-2 text-muted-foreground">
-                            <span className="max-w-[95px] truncate">{widget.primaryLabel}</span>
+                            <span className="max-w-[130px] truncate">{widget.primaryLabel}</span>
                             <span className="h-2.5 w-2.5 rounded-full bg-primary" />
                           </span>
                         </div>
@@ -1463,7 +1458,7 @@ export default function ProjectDashboardPage() {
                         return (
                           <div
                             key={idx}
-                            title={bar.value.toLocaleString('en-US')}
+                            title={`${bar.label}: ${bar.value.toLocaleString('en-US')}`}
                             onMouseEnter={() =>
                               setHoveredWidgetPoint({ widgetId: widget.id, index: idx })
                             }
@@ -1492,7 +1487,7 @@ export default function ProjectDashboardPage() {
                                 style={{ height: `${heightPct}%` }}
                               />
                             </div>
-                            <span className="max-w-[95px] truncate text-xs font-medium text-muted-foreground">
+                            <span className="max-w-[140px] truncate text-center text-xs font-medium text-muted-foreground">
                               {bar.label}
                             </span>
                           </div>
