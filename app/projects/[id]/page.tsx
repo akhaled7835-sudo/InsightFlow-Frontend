@@ -427,12 +427,11 @@ export default function ProjectDashboardPage() {
     const storageKey = `insightflow_project_files_${projectId}`
     let cachedFiles: any[] = []
     try {
-      cachedFiles = forceRefresh ? [] : JSON.parse(localStorage.getItem(storageKey) || '[]')
+      cachedFiles = JSON.parse(localStorage.getItem(storageKey) || '[]')
     } catch {
       cachedFiles = []
     }
 
-    // عرض فوري (0ms) من الكاش إن وجد بدون انتظار السيرفر
     if (Array.isArray(cachedFiles) && cachedFiles.length > 0 && !forceRefresh) {
       setDatasets(cachedFiles)
       setSelectedDatasetIndex(cachedFiles.length - 1)
@@ -507,7 +506,7 @@ export default function ProjectDashboardPage() {
             const localMatch = cachedMap.get(dsId) || cachedMap.get(fname)
 
             let insightsList: any[] =
-              !forceRefresh && Array.isArray(localMatch?.insights) && localMatch.insights.length > 0
+              Array.isArray(localMatch?.insights) && localMatch.insights.length > 0
                 ? localMatch.insights
                 : Array.isArray(rf.insights) && rf.insights.length > 0
                   ? rf.insights
@@ -540,17 +539,20 @@ export default function ProjectDashboardPage() {
               }
             }
 
-            const rows = rf.rowCount ?? localMatch?.rowCount ?? 0
-            const cols = rf.columnCount ?? localMatch?.columnCount ?? 0
+            const rows = localMatch?.rowCount ?? rf.rowCount ?? 0
+            const cols = localMatch?.columnCount ?? rf.columnCount ?? 0
 
             return {
+              ...(localMatch || {}),
               id: dsId,
               fileId: rf.fileId || rf.id,
               name: fname,
               rowCount: rows,
               columnCount: cols,
               insights: insightsList,
-              uploadedAt: rf.uploadedAt || rf.createdAt || new Date().toISOString(),
+              smartKpis: localMatch?.smartKpis ?? rf.smartKpis,
+              smartWidgets: localMatch?.smartWidgets ?? rf.smartWidgets,
+              uploadedAt: localMatch?.uploadedAt || rf.uploadedAt || rf.createdAt || new Date().toISOString(),
             }
           })
         )
@@ -635,7 +637,7 @@ export default function ProjectDashboardPage() {
       return activeDataset.rowCount
     }
     for (const ins of rawInsights) {
-      const match = ins.description?.match(/\((\d[\d,]*)\s*(?:صف|rows|Zeilen|lignes|строк|satır)/i)
+      const match = ins.description?.match(/\((\d[\d,]*)\s*(?:صف|سجل|rows|Zeilen|lignes|строк|satır)/i)
       if (match?.[1]) {
         return Number(match[1].replace(/,/g, ''))
       }
@@ -644,6 +646,19 @@ export default function ProjectDashboardPage() {
   }, [activeDataset, rawInsights])
 
   const { smartWidgets, businessKpis } = useMemo(() => {
+    // استخدام المؤشرات والرسوم البيانية الذكية المحسوبة بدقة من الملف مباشرة إن وجدت
+    if (
+      Array.isArray(activeDataset?.smartKpis) &&
+      activeDataset.smartKpis.length > 0 &&
+      Array.isArray(activeDataset?.smartWidgets) &&
+      activeDataset.smartWidgets.length > 0
+    ) {
+      return {
+        smartWidgets: activeDataset.smartWidgets as SmartVisualWidget[],
+        businessKpis: activeDataset.smartKpis,
+      }
+    }
+
     const widgets: SmartVisualWidget[] = []
     const kpis: Array<{
       title: string
@@ -710,7 +725,7 @@ export default function ProjectDashboardPage() {
         if (kpis.length < 2) {
           kpis.push({
             title: `${L.avgPrefix} ${topLabel}`,
-            value: topVal.toLocaleString(lang),
+            value: topVal.toLocaleString('en-US'),
             change: changeStr,
             isNegative: false,
             sparkline: 'M2 25 L20 20 L38 14 L56 16 L78 5',
@@ -773,7 +788,7 @@ export default function ProjectDashboardPage() {
           kpis.push({
             title: `${L.sharePrefix} ${primaryLabel}`,
             value: `${pct}%`,
-            change: `${primaryCount.toLocaleString(lang)} ${L.recordsUnit}`,
+            change: `${primaryCount.toLocaleString('en-US')} ${L.recordsUnit}`,
             isNegative: false,
             sparkline: 'M2 22 L22 17 L42 15 L60 9 L78 4',
             icon: 'award',
@@ -837,7 +852,7 @@ export default function ProjectDashboardPage() {
         const peak = Math.max(...extractedBarsForDistribution.map((p) => p.value))
         kpis.push({
           title: L.peakAvgKpi,
-          value: peak.toLocaleString(lang),
+          value: peak.toLocaleString('en-US'),
           change: L.peakBadge,
           isNegative: false,
           sparkline: 'M2 26 L22 21 L44 13 L62 15 L78 3',
@@ -847,7 +862,7 @@ export default function ProjectDashboardPage() {
       if (kpis.length < 4) {
         kpis.push({
           title: L.totalCasesKpi,
-          value: totalRecords.toLocaleString(lang),
+          value: totalRecords.toLocaleString('en-US'),
           change: `${activeDataset.columnCount ?? 0} ${L.variablesUnit}`,
           isNegative: false,
           sparkline: 'M2 24 L20 18 L40 20 L60 11 L78 5',
@@ -961,7 +976,7 @@ export default function ProjectDashboardPage() {
         {/* Project Business KPIs */}
         {activeDataset && businessKpis.length > 0 && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {businessKpis.map((kpi, idx) => (
+            {businessKpis.map((kpi: any, idx: number) => (
               <div
                 key={idx}
                 className="group relative overflow-hidden rounded-2xl border border-border bg-card/50 p-5 transition-all hover:border-primary/50 hover:bg-card/80"
@@ -1002,7 +1017,7 @@ export default function ProjectDashboardPage() {
                   </svg>
                   <div className="text-end">
                     <p className="text-2xl font-bold tracking-tight">{kpi.value}</p>
-                    <p className="max-w-[130px] truncate text-xs text-muted-foreground">
+                    <p className="max-w-[140px] truncate text-xs text-muted-foreground">
                       {kpi.title}
                     </p>
                   </div>
@@ -1019,7 +1034,7 @@ export default function ProjectDashboardPage() {
               if (widget.chartType === 'trend_line') {
                 const w = 540
                 const h = 210
-                const padX = 45
+                const padX = 52
                 const padY = 28
                 const maxV =
                   Math.max(...widget.points.flatMap((p) => [p.actual, p.benchmark]), 1) * 1.15
@@ -1095,6 +1110,8 @@ export default function ProjectDashboardPage() {
 
                         {[0, 0.25, 0.5, 0.75, 1].map((r, i) => {
                           const y = h - padY - r * (h - padY * 2)
+                          const val = Math.round(r * maxV)
+                          const labelVal = val >= 1000000 ? `${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `${Math.round(val / 1000)}K` : `${val}`
                           return (
                             <g key={i}>
                               <line
@@ -1113,7 +1130,7 @@ export default function ProjectDashboardPage() {
                                 opacity="0.45"
                                 className="text-[10px]"
                               >
-                                {Math.round(r * maxV)}
+                                {labelVal}
                               </text>
                             </g>
                           )
@@ -1197,7 +1214,7 @@ export default function ProjectDashboardPage() {
 
                       {hoveredPt && (
                         <div
-                          className="pointer-events-none absolute top-3 z-20 min-w-[165px] -translate-x-1/2 rounded-xl border border-border bg-slate-950/95 p-3 shadow-2xl backdrop-blur-md"
+                          className="pointer-events-none absolute top-3 z-20 min-w-[175px] -translate-x-1/2 rounded-xl border border-border bg-slate-950/95 p-3 shadow-2xl backdrop-blur-md"
                           style={{ left: `${(hoveredPt.x / w) * 100}%` }}
                         >
                           <p className="mb-1.5 text-end text-xs font-bold text-foreground">
@@ -1206,7 +1223,7 @@ export default function ProjectDashboardPage() {
                           <div className="space-y-1 text-xs">
                             <div className="flex items-center justify-between gap-4">
                               <span className="font-bold text-slate-300">
-                                {hoveredPt.benchmark.toLocaleString(lang)}
+                                {hoveredPt.benchmark.toLocaleString('en-US')}
                               </span>
                               <span className="flex items-center gap-1.5 text-muted-foreground">
                                 {L.baselineTooltip}{' '}
@@ -1215,7 +1232,7 @@ export default function ProjectDashboardPage() {
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="font-bold text-primary">
-                                {hoveredPt.actual.toLocaleString(lang)}
+                                {hoveredPt.actual.toLocaleString('en-US')}
                               </span>
                               <span className="flex items-center gap-1.5 text-muted-foreground">
                                 {L.actualTooltip}{' '}
@@ -1328,8 +1345,8 @@ export default function ProjectDashboardPage() {
                         <div className="pointer-events-none absolute flex flex-col items-center text-center">
                           <span className="text-base font-bold">
                             {activeHoverIdx === 1
-                              ? widget.secondaryCount.toLocaleString(lang)
-                              : widget.primaryCount.toLocaleString(lang)}
+                              ? widget.secondaryCount.toLocaleString('en-US')
+                              : widget.primaryCount.toLocaleString('en-US')}
                           </span>
                           <span className="text-[10px] text-muted-foreground">
                             {L.recordsUnit}
@@ -1343,7 +1360,7 @@ export default function ProjectDashboardPage() {
                         <span>
                           {L.otherCategories}:{' '}
                           <strong className="text-emerald-400">
-                            {widget.secondaryCount.toLocaleString(lang)} {L.recordsUnit}
+                            {widget.secondaryCount.toLocaleString('en-US')} {L.recordsUnit}
                           </strong>{' '}
                           ({remPct}%)
                         </span>
@@ -1352,7 +1369,7 @@ export default function ProjectDashboardPage() {
                           {L.segmentLabel}{' '}
                           <strong className="text-foreground">{widget.primaryLabel}</strong>:{' '}
                           <strong className="text-primary">
-                            {widget.primaryCount.toLocaleString(lang)} {L.recordsUnit}
+                            {widget.primaryCount.toLocaleString('en-US')} {L.recordsUnit}
                           </strong>{' '}
                           ({widget.percentage}%)
                         </span>
@@ -1416,7 +1433,7 @@ export default function ProjectDashboardPage() {
                                   : 'text-foreground'
                               }`}
                             >
-                              {bar.value.toLocaleString(lang)}
+                              {bar.value.toLocaleString('en-US')}
                             </span>
                             <div className="flex w-full max-w-[64px] flex-1 items-end">
                               <div
@@ -1462,7 +1479,7 @@ export default function ProjectDashboardPage() {
                                 m.isNegative ? 'text-red-400' : 'text-primary'
                               }`}
                             >
-                              {m.value.toLocaleString(lang)}
+                              {m.value.toLocaleString('en-US')}
                             </span>
                             <span className="font-medium text-muted-foreground">{m.label}</span>
                           </div>

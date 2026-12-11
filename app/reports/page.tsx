@@ -47,7 +47,8 @@ function cleanMarkdownSymbols(text: string): string {
 function classifyInsightStatus(
   title: string,
   description: string,
-  lang: string
+  lang: string,
+  explicitSeverity?: string
 ): {
   level: 'positive' | 'warning' | 'danger'
   label: string
@@ -56,23 +57,53 @@ function classifyInsightStatus(
   borderColor: string
   dotColor: string
 } {
+  if (explicitSeverity === 'danger') {
+    return {
+      level: 'danger',
+      label: lang === 'ar' ? 'خطر / يحتاج تدخل فوري' : 'High Risk',
+      badgeBg: '#fef2f2',
+      badgeColor: '#dc2626',
+      borderColor: '#fecaca',
+      dotColor: '#ef4444',
+    }
+  }
+  if (explicitSeverity === 'positive') {
+    return {
+      level: 'positive',
+      label: lang === 'ar' ? 'إيجابي / فرصة نمو' : 'Positive',
+      badgeBg: '#f0fdf4',
+      badgeColor: '#16a34a',
+      borderColor: '#bbf7d0',
+      dotColor: '#22c55e',
+    }
+  }
+  if (explicitSeverity === 'warning') {
+    return {
+      level: 'warning',
+      label: lang === 'ar' ? 'تحذير / يحتاج متابعة' : 'Warning',
+      badgeBg: '#fffbeb',
+      badgeColor: '#d97706',
+      borderColor: '#fde68a',
+      dotColor: '#f59e0b',
+    }
+  }
+
   const combined = `${title} ${description}`.toLowerCase()
 
   const isDanger =
-    /خطر|مخاطر|اعتماد مرتفع|تركز مرتفع|تركّز|انخفاض حاد|تراجع|صفر|critical|high concentration|risk|severe|decline|missing|0\)/i.test(
+    /خطر|مخاطر|خسارة|بالخسارة|عجز|اعتماد مرتفع|تركز مرتفع|تركّز|انخفاض حاد|تراجع|critical|high concentration|risk|loss|deficit|severe|decline|missing/i.test(
       combined
-    ) ||
-    (/\b(8[0-9]|9[0-9]|100)%/.test(description) && !/اكتمال|completeness|100\s*%/i.test(title))
+    )
 
   const isPositive =
-    /اكتمال البيانات|100\s*%|تتصدر|تفوق|نمو|ارتفاع|إيجابي|completeness|leading|outperform|growth|top|optimal|100%/i.test(
+    /اكتمال البيانات|100\s*%|تتصدر|الأعلى ربحية|تفوق|نمو|ارتفاع|إيجابي|completeness|leading|outperform|growth|top|optimal/i.test(
       combined
     )
 
   if (isDanger) {
     return {
       level: 'danger',
-      label: lang === 'ar' ? 'خطر / تركز مرتفع' : 'High Risk',
+      label: lang === 'ar' ? 'خطر / يحتاج تدخل فوري' : 'High Risk',
       badgeBg: '#fef2f2',
       badgeColor: '#dc2626',
       borderColor: '#fecaca',
@@ -207,10 +238,10 @@ function ReportsContent() {
                 const dsId = ds.datasetId || ds.id
                 const fname = ds.fileName || ds.originalFileName || ds.name || 'Dataset'
                 const localMatch = cachedMap.get(dsId) || cachedMap.get(fname)
-                const rows = ds.rowCount ?? localMatch?.rowCount ?? 0
-                const cols = ds.columnCount ?? localMatch?.columnCount ?? 0
+                const rows = localMatch?.rowCount ?? ds.rowCount ?? 0
+                const cols = localMatch?.columnCount ?? ds.columnCount ?? 0
 
-                let insList: Array<{ title: string; description: string }> =
+                let insList: Array<{ title: string; description: string; severity?: string }> =
                   Array.isArray(localMatch?.insights) && localMatch.insights.length > 0
                     ? localMatch.insights
                     : []
@@ -234,12 +265,13 @@ function ReportsContent() {
                     insList = rawIns.map((item: any) => ({
                       title: item.title || item.Title || 'Metric',
                       description: item.description || item.Description || item.message || '',
+                      severity: item.severity,
                     }))
                   }
                 }
 
                 const uploadedAt =
-                  ds.uploadedAt || localMatch?.uploadedAt || new Date().toISOString()
+                  localMatch?.uploadedAt || ds.uploadedAt || new Date().toISOString()
 
                 updatedLocalItems.push({
                   ...(localMatch || {}),
@@ -341,10 +373,14 @@ function ReportsContent() {
     const key = `${rep.projectId}-${rep.fileName}`
     setDownloadingKey(key)
     try {
-      const activeInsights = formatLocalizedInsights(rep.insights, lang, tokenDict)
+      const formattedList = formatLocalizedInsights(rep.insights, lang, tokenDict)
+      const activeInsights = formattedList.map((item, idx) => ({
+        ...item,
+        severity: rep.insights[idx]?.severity,
+      }))
       const actualRows = resolveActualRowCount(rep)
       const dir = currentLangObj.direction
-      const formattedDate = new Date().toLocaleDateString(lang)
+      const formattedDate = new Date().toLocaleDateString('en-GB')
 
       const logoHtml = `
         <div style="display:inline-flex;align-items:center;gap:10px;direction:ltr;">
@@ -370,7 +406,7 @@ function ReportsContent() {
           )
           const findingRaw = cleanMarkdownSymbols(parts[0] || '')
           const recRaw = cleanMarkdownSymbols(parts[1] || '')
-          const status = classifyInsightStatus(cleanTitle, findingRaw, lang)
+          const status = classifyInsightStatus(cleanTitle, findingRaw, lang, ins.severity)
 
           const bulletLines = findingRaw
             .split(/\s+-\s+|\.\s+(?=[أ-يA-Z‹])/)
@@ -506,7 +542,7 @@ function ReportsContent() {
     </div>
     <div class="meta-item">
       <strong>${t.recordsLabel}</strong>
-      ${actualRows.toLocaleString(lang)}
+      ${actualRows.toLocaleString('en-US')}
     </div>
     <div class="meta-item">
       <strong>${t.dimensionsAnalyzed}</strong>
@@ -590,15 +626,20 @@ function ReportsContent() {
             const itemKey = `${rep.projectId}-${rep.fileName}`
             const isDownloading = downloadingKey === itemKey
             const actualRows = resolveActualRowCount(rep)
-            const displayedInsights =
+            const formattedList =
               rep.insights.length > 0
                 ? formatLocalizedInsights(rep.insights, lang, tokenDict)
                 : [
                     {
                       title: `${t.reportDatasetLabel}: ${rep.fileName}`,
-                      description: `${actualRows.toLocaleString(lang)} ${t.recordsLabel} & ${rep.columnCount} ${t.dimensionsAnalyzed}.`,
+                      description: `${actualRows.toLocaleString('en-US')} ${t.recordsLabel} & ${rep.columnCount} ${t.dimensionsAnalyzed}.`,
                     },
                   ]
+
+            const displayedInsights = formattedList.map((item, idx) => ({
+              ...item,
+              severity: rep.insights[idx]?.severity,
+            }))
 
             return (
               <div
@@ -626,14 +667,14 @@ function ReportsContent() {
                           <CheckCircle2 className="h-3.5 w-3.5" /> {t.analysisCompleted}
                         </span>
                         <span>
-                          - {actualRows.toLocaleString(lang)} {t.recordsLabel}
+                          • {actualRows.toLocaleString('en-US')} {t.recordsLabel}
                         </span>
                         <span>
-                          - {rep.columnCount} {t.dimensionsAnalyzed}
+                          • {rep.columnCount} {t.dimensionsAnalyzed}
                         </span>
                         <span className="flex items-center gap-1">
                           <Calendar className="h-3 w-3" />{' '}
-                          {new Date(rep.uploadedAt).toLocaleDateString(lang)}
+                          {new Date(rep.uploadedAt).toLocaleDateString('en-GB')}
                         </span>
                       </div>
                     </div>
@@ -699,7 +740,12 @@ function ReportsContent() {
                       )
                       const findingText = cleanMarkdownSymbols(parts[0] || '')
                       const recommendationText = cleanMarkdownSymbols(parts[1] || '')
-                      const status = classifyInsightStatus(cleanTitle, findingText, lang)
+                      const status = classifyInsightStatus(
+                        cleanTitle,
+                        findingText,
+                        lang,
+                        ins.severity
+                      )
 
                       return (
                         <div
