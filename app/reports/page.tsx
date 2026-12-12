@@ -39,6 +39,233 @@ type ProjectReportItem = {
   analysisBilingual?: BilingualAnalysisResult
 }
 
+const INSTANT_LANG_DICT: Record<string, Array<[RegExp, string]>> = {
+  de: [
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Production Status/gi, 'Dashboard-Auswertung ($1) — Gesamtproduktionsstatus'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & B-Grade Indicator/gi, 'Dashboard-Auswertung ($1) — Ausschuss- und B-Ware-Indikator'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & Second-Grade Rate/gi, 'Dashboard-Auswertung ($1) — Ausschuss- und B-Ware-Quote'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Machine \/ Loom Performance/gi, 'Dashboard-Auswertung ($1) — Maschinen- / Webstuhlleistung'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Shift Productivity Comparison/gi, 'Dashboard-Auswertung ($1) — Schichtproduktivitätsvergleich'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Financial Position/gi, 'Dashboard-Auswertung ($1) — Gesamtfinanzlage'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Schedule & Execution Status/gi, 'Dashboard-Auswertung ($1) — Zeitplan- und Ausführungsstatus'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Expenditure by Project Sector/gi, 'Dashboard-Auswertung ($1) — Ausgaben nach Projektsektor'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Contractor Volume Comparison/gi, 'Dashboard-Auswertung ($1) — Vergleich des Auftragnehmervolumens'],
+    [/Dashboard KPI \((\d+\/\d+)\) — /gi, 'Dashboard-Kennzahl ($1) — '],
+    [/Scrap & Waste Alert: ([\d.]+%) Defect Rate/gi, 'Ausschuss- und Abfallwarnung: $1 Fehlerquote'],
+    [/Scrap & Quality Alert: ([\d.]+%) Defect Rate/gi, 'Ausschuss- und Qualitätswarnung: $1 Fehlerquote'],
+    [/Production Log Completeness: ([\d.]+%)/gi, 'Vollständigkeit der Produktionsdaten: $1'],
+    [/Machine Audit:/gi, 'Maschinenprüfung:'],
+    [/Highest Scrap Rate/gi, 'Höchste Ausschussquote'],
+    [/Shift Analysis: Elevated Scrap in/gi, 'Schichtanalyse: Erhöhter Ausschuss in'],
+    [/Manufacturing Cost Variance:/gi, 'Abweichung der Herstellungskosten:'],
+    [/Above Standard/gi, 'über dem Standard'],
+    [/Recommendation:/gi, 'Empfehlung:'],
+    [/Total first-grade output reached/gi, 'Die gesamte erstklassige Produktion erreichte'],
+    [/of planned target\) across/gi, 'des geplanten Ziels) über'],
+    [/production runs\./gi, 'Produktionsläufe.'],
+    [/Total factory scrap recorded/gi, 'Der gesamte Werksausschuss betrug'],
+    [/of total production\)/gi, 'der Gesamtproduktion)'],
+    [/representing an estimated loss of/gi, 'was einem geschätzten Verlust von entspricht:'],
+    [/leads factory output at/gi, 'führt die Werksproduktion an mit'],
+    [/down to/gi, 'bis hin zu'],
+    [/at/gi, 'mit'],
+    [/achieved the highest output at/gi, 'erzielte die höchste Produktion mit'],
+    [/compared to/gi, 'im Vergleich zu'],
+    [/in/gi, 'in'],
+    [/units/gi, 'Einheiten'],
+    [/recorded a dashboard value of/gi, 'verzeichnete einen Dashboard-Wert von'],
+  ],
+  fr: [
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Production Status/gi, 'Lecture du tableau de bord ($1) — État global de la production'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & B-Grade Indicator/gi, 'Lecture du tableau de bord ($1) — Indicateur de rebut et second choix'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & Second-Grade Rate/gi, 'Lecture du tableau de bord ($1) — Taux de rebut et second choix'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Machine \/ Loom Performance/gi, 'Lecture du tableau de bord ($1) — Performance des machines / métiers'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Shift Productivity Comparison/gi, 'Lecture du tableau de bord ($1) — Productivité par équipe'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Financial Position/gi, 'Lecture du tableau de bord ($1) — Situation financière globale'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Schedule & Execution Status/gi, 'Lecture du tableau de bord ($1) — État des délais et de l’exécution'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Expenditure by Project Sector/gi, 'Lecture du tableau de bord ($1) — Dépenses par secteur de projet'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Contractor Volume Comparison/gi, 'Lecture du tableau de bord ($1) — Comparaison du volume des sous-traitants'],
+    [/Dashboard KPI \((\d+\/\d+)\) — /gi, 'Indicateur clé ($1) — '],
+    [/Scrap & Waste Alert: ([\d.]+%) Defect Rate/gi, 'Alerte rebuts et déchets : taux de défaut de $1'],
+    [/Scrap & Quality Alert: ([\d.]+%) Defect Rate/gi, 'Alerte rebut et qualité : taux de défaut de $1'],
+    [/Production Log Completeness: ([\d.]+%)/gi, 'Complétude des journaux de production : $1'],
+    [/Machine Audit:/gi, 'Audit machine :'],
+    [/Highest Scrap Rate/gi, 'Taux de rebut le plus élevé'],
+    [/Shift Analysis: Elevated Scrap in/gi, 'Analyse des équipes : rebut élevé dans'],
+    [/Manufacturing Cost Variance:/gi, 'Écart de coût de fabrication :'],
+    [/Above Standard/gi, 'au-dessus du standard'],
+    [/Recommendation:/gi, 'Recommandation :'],
+    [/Total first-grade output reached/gi, 'La production totale de premier choix a atteint'],
+    [/of planned target\) across/gi, 'de l’objectif prévu) sur'],
+    [/production runs\./gi, 'ordres de fabrication.'],
+    [/Total factory scrap recorded/gi, 'Le total des rebuts de l’usine s’élève à'],
+    [/of total production\)/gi, 'de la production totale)'],
+    [/representing an estimated loss of/gi, 'représentant une perte estimée à'],
+    [/leads factory output at/gi, 'domine la production de l’usine avec'],
+    [/down to/gi, 'jusqu’à'],
+    [/at/gi, 'à'],
+    [/achieved the highest output at/gi, 'a réalisé la plus forte production avec'],
+    [/compared to/gi, 'contre'],
+    [/in/gi, 'dans'],
+    [/units/gi, 'unités'],
+    [/recorded a dashboard value of/gi, 'a enregistré une valeur de'],
+  ],
+  es: [
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Production Status/gi, 'Lectura del panel ($1) — Estado general de producción'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & B-Grade Indicator/gi, 'Lectura del panel ($1) — Indicador de merma y segunda calidad'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & Second-Grade Rate/gi, 'Lectura del panel ($1) — Tasa de merma y segunda calidad'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Machine \/ Loom Performance/gi, 'Lectura del panel ($1) — Rendimiento de máquinas / telares'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Shift Productivity Comparison/gi, 'Lectura del panel ($1) — Comparación de productividad por turno'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Financial Position/gi, 'Lectura del panel ($1) — Posición financiera general'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Schedule & Execution Status/gi, 'Lectura del panel ($1) — Estado de cronograma y ejecución'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Expenditure by Project Sector/gi, 'Lectura del panel ($1) — Gasto por sector de proyecto'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Contractor Volume Comparison/gi, 'Lectura del panel ($1) — Comparación de volumen de contratistas'],
+    [/Dashboard KPI \((\d+\/\d+)\) — /gi, 'Indicador clave ($1) — '],
+    [/Scrap & Waste Alert: ([\d.]+%) Defect Rate/gi, 'Alerta de merma y desperdicio: tasa de defectos del $1'],
+    [/Scrap & Quality Alert: ([\d.]+%) Defect Rate/gi, 'Alerta de merma y calidad: tasa de defectos del $1'],
+    [/Production Log Completeness: ([\d.]+%)/gi, 'Integridad de registros de producción: $1'],
+    [/Machine Audit:/gi, 'Auditoría de máquina:'],
+    [/Highest Scrap Rate/gi, 'Mayor tasa de merma'],
+    [/Shift Analysis: Elevated Scrap in/gi, 'Análisis de turnos: merma elevada en'],
+    [/Manufacturing Cost Variance:/gi, 'Variación de costo de fabricación:'],
+    [/Above Standard/gi, 'por encima del estándar'],
+    [/Recommendation:/gi, 'Recomendación:'],
+    [/Total first-grade output reached/gi, 'La producción total de primera calidad alcanzó'],
+    [/of planned target\) across/gi, 'de la meta planificada) en'],
+    [/production runs\./gi, 'corridas de producción.'],
+    [/Total factory scrap recorded/gi, 'La merma total de fábrica registró'],
+    [/of total production\)/gi, 'de la producción total)'],
+    [/representing an estimated loss of/gi, 'lo que representa una pérdida estimada de'],
+    [/leads factory output at/gi, 'lidera la producción de la planta con'],
+    [/down to/gi, 'hasta'],
+    [/at/gi, 'con'],
+    [/achieved the highest output at/gi, 'logró la mayor producción con'],
+    [/compared to/gi, 'en comparación con'],
+    [/in/gi, 'en'],
+    [/units/gi, 'unidades'],
+    [/recorded a dashboard value of/gi, 'registró un valor en el panel de'],
+  ],
+  it: [
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Production Status/gi, 'Lettura dashboard ($1) — Stato generale della produzione'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & B-Grade Indicator/gi, 'Lettura dashboard ($1) — Indicatore scarti e seconda scelta'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & Second-Grade Rate/gi, 'Lettura dashboard ($1) — Tasso di scarto e seconda scelta'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Machine \/ Loom Performance/gi, 'Lettura dashboard ($1) — Prestazioni macchine / telai'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Shift Productivity Comparison/gi, 'Lettura dashboard ($1) — Confronto produttività turni'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Financial Position/gi, 'Lettura dashboard ($1) — Posizione finanziaria complessiva'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Schedule & Execution Status/gi, 'Lettura dashboard ($1) — Stato tempi ed esecuzione'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Expenditure by Project Sector/gi, 'Lettura dashboard ($1) — Spesa per settore di progetto'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Contractor Volume Comparison/gi, 'Lettura dashboard ($1) — Confronto volumi appaltatori'],
+    [/Dashboard KPI \((\d+\/\d+)\) — /gi, 'Indicatore KPI ($1) — '],
+    [/Scrap & Waste Alert: ([\d.]+%) Defect Rate/gi, 'Allerta scarti e rifiuti: tasso difetti del $1'],
+    [/Scrap & Quality Alert: ([\d.]+%) Defect Rate/gi, 'Allerta scarti e qualità: tasso difetti del $1'],
+    [/Production Log Completeness: ([\d.]+%)/gi, 'Completezza registri di produzione: $1'],
+    [/Machine Audit:/gi, 'Verifica macchina:'],
+    [/Highest Scrap Rate/gi, 'Tasso di scarto più alto'],
+    [/Shift Analysis: Elevated Scrap in/gi, 'Analisi turni: scarti elevati in'],
+    [/Manufacturing Cost Variance:/gi, 'Scostamento costi di produzione:'],
+    [/Above Standard/gi, 'sopra lo standard'],
+    [/Recommendation:/gi, 'Raccomandazione:'],
+    [/Total first-grade output reached/gi, 'La produzione totale di prima scelta ha raggiunto'],
+    [/of planned target\) across/gi, 'dell’obiettivo pianificato) su'],
+    [/production runs\./gi, 'cicli di produzione.'],
+    [/Total factory scrap recorded/gi, 'Lo scarto totale di fabbrica ha registrato'],
+    [/of total production\)/gi, 'della produzione totale)'],
+    [/representing an estimated loss of/gi, 'rappresentando una perdita stimata di'],
+    [/leads plant output at/gi, 'guida la produzione dello stabilimento con'],
+    [/down to/gi, 'fino a'],
+    [/at/gi, 'a'],
+    [/achieved the highest output at/gi, 'ha ottenuto la produzione più alta con'],
+    [/compared to/gi, 'rispetto a'],
+    [/in/gi, 'in'],
+    [/units/gi, 'unità'],
+    [/recorded a dashboard value of/gi, 'ha registrato un valore di'],
+  ],
+  ru: [
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Production Status/gi, 'Сводка дашборда ($1) — Общий статус производства'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & B-Grade Indicator/gi, 'Сводка дашборда ($1) — Показатель брака и второго сорта'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & Second-Grade Rate/gi, 'Сводка дашборда ($1) — Уровень брака и второго сорта'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Machine \/ Loom Performance/gi, 'Сводка дашборда ($1) — Производительность станков / ткацких машин'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Shift Productivity Comparison/gi, 'Сводка дашборда ($1) — Сравнение производительности смен'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Financial Position/gi, 'Сводка дашборда ($1) — Общее финансовое положение'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Schedule & Execution Status/gi, 'Сводка дашборда ($1) — Статус сроков и выполнения'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Expenditure by Project Sector/gi, 'Сводка дашборда ($1) — Расходы по секторам проектов'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Contractor Volume Comparison/gi, 'Сводка дашборда ($1) — Сравнение объемов подрядчиков'],
+    [/Dashboard KPI \((\d+\/\d+)\) — /gi, 'Показатель KPI ($1) — '],
+    [/Scrap & Waste Alert: ([\d.]+%) Defect Rate/gi, 'Предупреждение о браке и отходах: уровень дефектов $1'],
+    [/Scrap & Quality Alert: ([\d.]+%) Defect Rate/gi, 'Предупреждение о браке и качестве: уровень дефектов $1'],
+    [/Production Log Completeness: ([\d.]+%)/gi, 'Полнота производственных журналов: $1'],
+    [/Machine Audit:/gi, 'Аудит оборудования:'],
+    [/Highest Scrap Rate/gi, 'Наивысший уровень брака'],
+    [/Shift Analysis: Elevated Scrap in/gi, 'Анализ смен: повышенный брак в'],
+    [/Manufacturing Cost Variance:/gi, 'Отклонение производственной себестоимости:'],
+    [/Above Standard/gi, 'выше норматива'],
+    [/Recommendation:/gi, 'Рекомендация:'],
+    [/Total first-grade output reached/gi, 'Общий выпуск продукции первого сорта составил'],
+    [/of planned target\) across/gi, 'от планового задания) по'],
+    [/production runs\./gi, 'производственным запускам.'],
+    [/Total factory scrap recorded/gi, 'Общий заводской брак составил'],
+    [/of total production\)/gi, 'от общего выпуска)'],
+    [/representing an estimated loss of/gi, 'что составляет ориентировочные потери в размере'],
+    [/leads plant output at/gi, 'лидирует по выпуску на заводе с показателем'],
+    [/down to/gi, 'вплоть до'],
+    [/at/gi, 'с показателем'],
+    [/achieved the highest output at/gi, 'показала наивысший выпуск'],
+    [/compared to/gi, 'по сравнению с'],
+    [/in/gi, 'в'],
+    [/units/gi, 'ед.'],
+    [/recorded a dashboard value of/gi, 'зафиксировал значение на панели'],
+  ],
+  tr: [
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Production Status/gi, 'Kontrol Paneli Özeti ($1) — Genel Üretim Durumu'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & B-Grade Indicator/gi, 'Kontrol Paneli Özeti ($1) — Fire ve İkinci Kalite Göstergesi'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Scrap & Second-Grade Rate/gi, 'Kontrol Paneli Özeti ($1) — Fire ve İkinci Kalite Oranı'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Machine \/ Loom Performance/gi, 'Kontrol Paneli Özeti ($1) — Makine / Dokuma Tezgahı Performansı'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Shift Productivity Comparison/gi, 'Kontrol Paneli Özeti ($1) — Vardiya Verimlilik Karşılaştırması'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Overall Financial Position/gi, 'Kontrol Paneli Özeti ($1) — Genel Finansal Durum'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Schedule & Execution Status/gi, 'Kontrol Paneli Özeti ($1) — Zaman Çizelgesi ve Uygulama Durumu'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Expenditure by Project Sector/gi, 'Kontrol Paneli Özeti ($1) — Proje Sektörüne Göre Harcama'],
+    [/Dashboard Readout \((\d+\/\d+)\) — Contractor Volume Comparison/gi, 'Kontrol Paneli Özeti ($1) — Yüklenici Hacim Karşılaştırması'],
+    [/Dashboard KPI \((\d+\/\d+)\) — /gi, 'Kontrol Paneli KPI ($1) — '],
+    [/Scrap & Waste Alert: ([\d.]+%) Defect Rate/gi, 'Fire ve Atık Uyarısı: %$1 Hata Oranı'],
+    [/Scrap & Quality Alert: ([\d.]+%) Defect Rate/gi, 'Fire ve Kalite Uyarısı: %$1 Hata Oranı'],
+    [/Production Log Completeness: ([\d.]+%)/gi, 'Üretim Kayıtları Bütünlüğü: $1'],
+    [/Machine Audit:/gi, 'Makine Denetimi:'],
+    [/Highest Scrap Rate/gi, 'En Yüksek Fire Oranı'],
+    [/Shift Analysis: Elevated Scrap in/gi, 'Vardiya Analizi: Yüksek Fire Oranı —'],
+    [/Manufacturing Cost Variance:/gi, 'Üretim Maliyeti Sapması:'],
+    [/Above Standard/gi, 'standart üzeri'],
+    [/Recommendation:/gi, 'Öneri:'],
+    [/Total first-grade output reached/gi, 'Toplam birinci kalite üretim miktarı'],
+    [/of planned target\) across/gi, 'planlanan hedefin) toplam'],
+    [/production runs\./gi, 'üretim emrinde gerçekleşti.'],
+    [/Total factory scrap recorded/gi, 'Toplam fabrika firesi'],
+    [/of total production\)/gi, 'toplam üretimin)'],
+    [/representing an estimated loss of/gi, 'tahmini mali kayıp:'],
+    [/leads plant output at/gi, 'fabrika üretiminde lider durumda:'],
+    [/down to/gi, 'en düşük'],
+    [/at/gi, 'ile'],
+    [/achieved the highest output at/gi, 'en yüksek üretime ulaştı:'],
+    [/compared to/gi, 'karşılık'],
+    [/in/gi, 'içinde'],
+    [/units/gi, 'birim'],
+    [/recorded a dashboard value of/gi, 'kontrol panelinde şu değeri kaydetti:'],
+  ],
+}
+
+function translateEnglishInsightsInstant(items: InsightItem[], targetLang: string): InsightItem[] {
+  const rules = INSTANT_LANG_DICT[targetLang]
+  if (!rules) return items
+  return items.map((item) => {
+    let title = item.title
+    let description = item.description
+    for (const [pattern, replacement] of rules) {
+      title = title.replace(pattern, replacement)
+      description = description.replace(pattern, replacement)
+    }
+    return { ...item, title, description }
+  })
+}
+
 function cleanMarkdownSymbols(text: string): string {
   if (!text) return ''
   return text
@@ -157,7 +384,6 @@ function resolveInsightsForLang(
 ): InsightItem[] {
   const reportCacheKey = `${lang}::${rep.projectId}::${rep.fileName}`
 
-  // 1. العربية أو الإنجليزية مباشرة من التحليل ثنائي اللغة المحفوظ
   if (rep.analysisBilingual) {
     if (lang === 'ar' && rep.analysisBilingual.ar?.insights?.length) {
       return rep.analysisBilingual.ar.insights
@@ -165,27 +391,27 @@ function resolveInsightsForLang(
     if (lang === 'en' && rep.analysisBilingual.en?.insights?.length) {
       return rep.analysisBilingual.en.insights
     }
-    // 2. باقي اللغات الـ 6: إرجاع النسخة المترجمة المخزنة في الكاش إن وجدت
     if (multiLangCache[reportCacheKey]?.length) {
       return multiLangCache[reportCacheKey]!
     }
-    // عرض الإنجليزية مؤقتاً لحين اكتمال ترجمتها للغة المختارة خلال ثانية
     if (rep.analysisBilingual.en?.insights?.length) {
-      return rep.analysisBilingual.en.insights
+      return translateEnglishInsightsInstant(rep.analysisBilingual.en.insights, lang)
     }
   }
 
-  // 3. التوافق مع الملفات القديمة
   if (multiLangCache[reportCacheKey]?.length) {
     return multiLangCache[reportCacheKey]!
   }
 
   if (rep.insights.length > 0) {
     const formattedList = formatLocalizedInsights(rep.insights, lang, tokenDict)
-    return formattedList.map((item, idx) => ({
+    const mapped = formattedList.map((item, idx) => ({
       ...item,
       severity: rep.insights[idx]?.severity,
     }))
+    return lang !== 'ar' && lang !== 'en'
+      ? translateEnglishInsightsInstant(mapped, lang)
+      : mapped
   }
 
   return []
@@ -394,7 +620,7 @@ function ReportsContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspaceId, roleLoading])
 
-  // ترجمة تلقائية وحفظ في الكاش لباقي اللغات الـ 6 (fr, de, es, it, ru, tr, إلخ)
+  // تحسين ترجمة القيم الديناميكية لباقي اللغات الـ 6 وحفظها في الكاش
   useEffect(() => {
     if (lang === 'ar' || lang === 'en' || reports.length === 0) return
 
@@ -469,7 +695,6 @@ function ReportsContent() {
     })
   }, [reports, lang, currentLangObj.nativeName])
 
-  // دعم ترجمة الكلمات العربية للملفات القديمة جداً التي لا تحتوي على analysisBilingual
   useEffect(() => {
     const legacyReports = reports.filter((r) => !r.analysisBilingual)
     if (lang === 'ar' || legacyReports.length === 0) {
