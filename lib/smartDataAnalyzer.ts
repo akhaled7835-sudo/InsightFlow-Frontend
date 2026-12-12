@@ -56,9 +56,17 @@ export type LocalAnalysisResult = {
   insights: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }>
 }
 
+function normalizeColName(col: string): string {
+  return col
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_/\\()]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
+
 function findColumn(cols: string[], patterns: RegExp[]): string | undefined {
   for (const pat of patterns) {
-    const found = cols.find((c) => pat.test(c.trim()))
+    const found = cols.find((c) => pat.test(c.trim()) || pat.test(normalizeColName(c)))
     if (found) return found
   }
   return undefined
@@ -67,7 +75,10 @@ function findColumn(cols: string[], patterns: RegExp[]): string | undefined {
 function toNum(val: any): number {
   if (typeof val === 'number') return isNaN(val) ? 0 : val
   if (typeof val === 'string') {
-    const cleaned = val.replace(/[,$\s%]/g, '')
+    const cleaned = val
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[,$\s%]/g, '')
+    if (cleaned === '' || cleaned === '-' || cleaned === '—' || /^n\/a$/i.test(cleaned)) return 0
     const parsed = parseFloat(cleaned)
     return isNaN(parsed) ? 0 : parsed
   }
@@ -77,13 +88,16 @@ function toNum(val: any): number {
 function isNumericValue(val: any): boolean {
   if (val === null || val === undefined || String(val).trim() === '') return false
   if (typeof val === 'number') return !isNaN(val)
-  const cleaned = String(val).replace(/[,$\s%]/g, '')
-  return cleaned !== '' && !isNaN(Number(cleaned))
+  const cleaned = String(val)
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[,$\s%]/g, '')
+  return cleaned !== '' && cleaned !== '-' && !isNaN(Number(cleaned))
 }
 
 function isIdentifierColumn(colName: string): boolean {
-  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id|projectid|project_id|order_id|batch_id|work_order)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم\s*الوظيفي|رقم\s*وظيفي|رقم\s*الموظف|كود|الكود|الرقم\s*القومي|رقم\s*قومي|بطاقة|أمر\s*التشغيل|رقم\s*التشغيلة/i.test(
-    colName.trim()
+  const norm = normalizeColName(colName)
+  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id|projectid|project_id|order_id|batch_id|work_order|lot_no)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم_الوظيفي|رقم_وظيفي|رقم_الموظف|كود|الكود|الرقم_القومي|رقم_قومي|بطاقة|أمر_التشغيل|امر_التشغيل|رقم_التشغيلة|رقم_اللوط/i.test(
+    norm
   )
 }
 
@@ -104,6 +118,74 @@ function sanitizeInsights(
   }))
 }
 
+/**
+ * تنظيف ذكي لملفات Excel الصناعية والمحاسبية:
+ * 1. اكتشاف صف العناوين الحقيقي (حتى لو سبقته صفوف اسم المصنع أو التاريخ).
+ * 2. استبعاد الصفوف الفارغة تماماً وصفوف الإجمالي (Total / الإجمالي / المجموع) لمنع تضاعف الأرقام.
+ */
+function parseAndCleanSheet(sheet: XLSX.WorkSheet): Array<Record<string, any>> {
+  const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: null })
+  if (!Array.isArray(matrix) || matrix.length === 0) return []
+
+  // البحث عن أول صف يحتوي على 3 خلايا نصية غير فارغة على الأقل كصف عناوين
+  let headerRowIdx = 0
+  let bestScore = -1
+  const scanLimit = Math.min(matrix.length, 15)
+
+  for (let i = 0; i < scanLimit; i++) {
+    const row = matrix[i]
+    if (!Array.isArray(row)) continue
+    const nonEmpty = row.filter((cell) => cell !== null && cell !== undefined && String(cell).trim() !== '')
+    const textCells = nonEmpty.filter((cell) => typeof cell === 'string' && isNaN(Number(cell.trim())))
+    const score = textCells.length * 2 + nonEmpty.length
+    if (nonEmpty.length >= 2 && score > bestScore) {
+      bestScore = score
+      headerRowIdx = i
+    }
+  }
+
+  const rawHeaders = (matrix[headerRowIdx] || []).map((h, idx) => {
+    const clean = h !== null && h !== undefined ? String(h).trim() : ''
+    return clean || `Column_${idx + 1}`
+  })
+
+  // ضمان عدم تكرار أسماء الأعمدة
+  const seenHeaders = new Map<string, number>()
+  const headers = rawHeaders.map((h) => {
+    const count = seenHeaders.get(h) || 0
+    seenHeaders.set(h, count + 1)
+    return count === 0 ? h : `${h}_${count + 1}`
+  })
+
+  const cleanedRows: Array<Record<string, any>> = []
+  const totalRowRegex = /^(total|grand\s*total|sub\s*total|sum|الإجمالي|الاجمالي|إجمالي|اجمالي|المجموع|مجموع|الجملة|الإجمالى|الاجمالى)$/i
+
+  for (let rIdx = headerRowIdx + 1; rIdx < matrix.length; rIdx++) {
+    const rawRow = matrix[rIdx]
+    if (!Array.isArray(rawRow)) continue
+
+    const nonEmptyCells = rawRow.filter(
+      (cell) => cell !== null && cell !== undefined && String(cell).trim() !== ''
+    )
+    if (nonEmptyCells.length === 0) continue
+
+    // استبعاد صفوف الإجمالي أو المجموع في نهاية أو منتصف الجدول
+    const isTotalRow = nonEmptyCells.slice(0, 3).some((cell) => {
+      const s = String(cell).trim()
+      return totalRowRegex.test(s) || /^(إجمالي|اجمالي|total)\s+/i.test(s)
+    })
+    if (isTotalRow) continue
+
+    const record: Record<string, any> = {}
+    headers.forEach((h, cIdx) => {
+      record[h] = rawRow[cIdx] !== undefined ? rawRow[cIdx] : null
+    })
+    cleanedRows.push(record)
+  }
+
+  return cleanedRows
+}
+
 export async function analyzeSpreadsheetClientSide(
   file: File,
   lang: string = 'ar'
@@ -120,7 +202,7 @@ export async function analyzeSpreadsheetClientSide(
     return { rowCount: 0, columnCount: 0, columnNames: [], sampleRows: [], kpis: [], widgets: [], insights: [] }
   }
 
-  const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: null })
+  const rows = parseAndCleanSheet(sheet)
   const rowCount = rows.length
   const columnNames = rows[0] ? Object.keys(rows[0]) : []
   const columnCount = columnNames.length
@@ -143,35 +225,35 @@ export async function analyzeSpreadsheetClientSide(
   // 1. وضع مصانع الغزل والنسيج والإنتاج الصناعي (Textile & Manufacturing)
   // =========================================================================
   const prodQtyCol = findColumn(columnNames, [
-    /produced_qty|actual_output|output_qty|production_qty|good_qty|net_production|كمية_الإنتاج|الانتاج_الفعلي|الإنتاج_الفعلي|كمية_الانتاج|إنتاج_تام|المنتج_التام/i,
+    /produced_qty|actual_output|output_qty|production_qty|good_qty|net_production|first_grade|1st_grade|finished_qty|meters_produced|net_weight|كمية_الإنتاج|الانتاج_الفعلي|الإنتاج_الفعلي|كمية_الانتاج|إنتاج_تام|انتاج_تام|المنتج_التام|فرز_أول|فرز_اول|الفرز_الأول|الفرز_الاول|الوزن_الصافي|المتر_المنتج|الأمتار_المنتجة|كمية_المنتج/i,
   ])
   const targetQtyCol = findColumn(columnNames, [
-    /target_qty|planned_qty|target_output|planned_production|الكمية_المستهدفة|المستهدف|الإنتاج_المخطط|الانتاج_المخطط/i,
+    /target_qty|planned_qty|target_output|planned_production|standard_output|الكمية_المستهدفة|المستهدف|الإنتاج_المخطط|الانتاج_المخطط|الإنتاج_المستهدف|الانتاج_المستهدف|الكمية_المخططة/i,
   ])
   const scrapCol = findColumn(columnNames, [
-    /scrap|waste|reject|b_grade|defect|هالك|الهالك|عوادم|العوادم|فرز_ثاني|الفرز_الثاني|تالف|معيب/i,
+    /scrap|waste|reject|b_grade|second_grade|2nd_grade|defect|rework|هالك|الهالك|عوادم|العوادم|عادم|العادم|فرز_ثاني|الفرز_الثاني|فرز_تاني|تالف|معيب|اسطبة|الاسطبة|كناسة|فاقد|الفاقد/i,
   ])
   const rawMatCol = findColumn(columnNames, [
-    /raw_material|yarn_used|cotton_input|input_qty|كمية_الخامات|الخامات_المستخدمة|الغزل_المستخدم|وزن_الخام/i,
+    /raw_material|yarn_used|cotton_input|input_qty|yarn_consumed|material_used|كمية_الخامات|الخامات_المستخدمة|الغزل_المستخدم|وزن_الخام|الخام_المنصرف|كمية_الغزل/i,
   ])
   const stdCostCol = findColumn(columnNames, [
-    /standard_cost|std_cost|planned_cost|التكلفة_المعيارية|تكلفة_معيارية/i,
+    /standard_cost|std_cost|planned_cost|target_cost|التكلفة_المعيارية|تكلفة_معيارية|التكلفة_التقديرية/i,
   ])
   const actMfgCostCol = findColumn(columnNames, [
-    /actual_cost|production_cost|manufacturing_cost|material_cost|التكلفة_الفعلية|تكلفة_الإنتاج|تكلفة_التشغيل/i,
+    /actual_cost|production_cost|manufacturing_cost|material_cost|operating_cost|total_cost|التكلفة_الفعلية|تكلفة_الإنتاج|تكلفة_الانتاج|تكلفة_التشغيل|إجمالي_التكلفة|اجمالي_التكلفة/i,
   ])
   const machineCol = findColumn(columnNames, [
-    /machine|loom|line|spindle|ماكينة|الماكينة|نول|النول|خط_الإنتاج|خط_الانتاج/i,
+    /machine|loom|line|spindle|frame|equipment|ماكينة|الماكينة|مكنة|المكنة|نول|النول|الأنوال|خط_الإنتاج|خط_الانتاج|خط|الخط|صالة/i,
   ])
-  const shiftCol = findColumn(columnNames, [/shift|وردية|الوردية/i])
+  const shiftCol = findColumn(columnNames, [/shift|وردية|الوردية|الورديه|نوبتجية/i])
   const fabricCol = findColumn(columnNames, [
-    /fabric|yarn_type|yarn_count|product_type|sku|item|نوع_القماش|القماش|نوع_الغزل|نمرة_الغزل|الصنف|المنتج/i,
+    /fabric|yarn_type|yarn_count|product_type|weave|sku|item|article|نوع_القماش|القماش|نوع_الغزل|نمرة_الغزل|نمرة_الخيط|الصنف|المنتج|الخامة|التركيب_النسجي/i,
   ])
   const downtimeCol = findColumn(columnNames, [
-    /downtime|stop_minutes|stoppage|أعطال|توقف|ساعات_التوقف|دقائق_التوقف/i,
+    /downtime|stop_minutes|stoppage|idle_time|breakdown|أعطال|اعطال|توقف|التوقف|ساعات_التوقف|دقائق_التوقف|زمن_التوقف/i,
   ])
 
-  if (prodQtyCol && (scrapCol || machineCol || shiftCol || rawMatCol)) {
+  if (prodQtyCol && (scrapCol || machineCol || shiftCol || rawMatCol || targetQtyCol)) {
     let totalProduced = 0
     let totalTarget = 0
     let totalScrap = 0
@@ -201,7 +283,7 @@ export async function analyzeSpreadsheetClientSide(
       totalActCost += aCost
       totalDowntime += down
 
-      if (machineCol && r[machineCol]) {
+      if (machineCol && r[machineCol] !== null && String(r[machineCol]).trim() !== '') {
         const key = String(r[machineCol]).trim()
         const curr = byMachine.get(key) || { count: 0, produced: 0, target: 0, scrap: 0, downtime: 0 }
         curr.count++
@@ -212,7 +294,7 @@ export async function analyzeSpreadsheetClientSide(
         byMachine.set(key, curr)
       }
 
-      if (shiftCol && r[shiftCol]) {
+      if (shiftCol && r[shiftCol] !== null && String(r[shiftCol]).trim() !== '') {
         const key = String(r[shiftCol]).trim()
         const curr = byShift.get(key) || { count: 0, produced: 0, target: 0, scrap: 0 }
         curr.count++
@@ -222,7 +304,7 @@ export async function analyzeSpreadsheetClientSide(
         byShift.set(key, curr)
       }
 
-      if (fabricCol && r[fabricCol]) {
+      if (fabricCol && r[fabricCol] !== null && String(r[fabricCol]).trim() !== '') {
         const key = String(r[fabricCol]).trim()
         const curr = byFabric.get(key) || { count: 0, produced: 0, scrap: 0, actCost: 0, stdCost: 0 }
         curr.count++
@@ -240,7 +322,6 @@ export async function analyzeSpreadsheetClientSide(
     const costVariance = totalActCost - totalStdCost
     const costVarPct = totalStdCost > 0 ? ((costVariance / totalStdCost) * 100).toFixed(1) : '0.0'
 
-    // تقدير الخسارة المالية من الهالك بناءً على متوسط تكلفة الوحدة
     const avgUnitCost = totalProduced > 0 && totalActCost > 0 ? totalActCost / totalProduced : 0
     const scrapFinancialLoss = totalScrap * avgUnitCost
 
@@ -305,7 +386,6 @@ export async function analyzeSpreadsheetClientSide(
       severity: 'positive',
     })
 
-    // تحليل الهالك والفرز الثاني
     if (totalScrap > 0) {
       insights.push({
         title: isAr
@@ -322,7 +402,6 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    // تحليل تكلفة التشغيل الفعلية مقابل المعيارية
     if (totalStdCost > 0 && costVariance > 0) {
       insights.push({
         title: isAr
@@ -335,14 +414,12 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    // تحليل الماكينات / الأنوال (Machines / Looms)
     if (byMachine.size > 0) {
       const sortedMachines = Array.from(byMachine.entries()).sort((a, b) => b[1].produced - a[1].produced)
       const topM = sortedMachines[0]!
       const lowM = sortedMachines[sortedMachines.length - 1]!
       const topMShare = Math.round((topM[1].produced / Math.max(totalProduced, 1)) * 100)
 
-      // اكتشاف الماكينة صاحبة أعلى نسبة هالك
       const worstScrapMachine = [...sortedMachines].sort((a, b) => {
         const rateB = b[1].scrap / Math.max(b[1].produced + b[1].scrap, 1)
         const rateA = a[1].scrap / Math.max(a[1].produced + a[1].scrap, 1)
@@ -409,7 +486,6 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    // تحليل الورديات (Shifts)
     if (byShift.size > 0) {
       const sortedShifts = Array.from(byShift.entries()).sort((a, b) => b[1].produced - a[1].produced)
       const topShift = sortedShifts[0]!
@@ -454,7 +530,6 @@ export async function analyzeSpreadsheetClientSide(
       }
     }
 
-    // تحليل أصناف الأقمشة / الغزل (Fabrics / Yarns)
     if (byFabric.size > 0) {
       const sortedFabrics = Array.from(byFabric.entries()).sort((a, b) => b[1].produced - a[1].produced)
       const topF = sortedFabrics[0]!
@@ -474,7 +549,6 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-    // ملخص المؤشرات الصناعية الشاملة
     const mfgSummaryBars: Array<{ label: string; value: number; pct: number; isNegative: boolean }> = [
       { label: isAr ? 'الإنتاج التام (فرز أول)' : 'Net First-Grade Output', value: Math.round(totalProduced), pct: 100, isNegative: false },
     ]
@@ -503,7 +577,6 @@ export async function analyzeSpreadsheetClientSide(
       metrics: mfgSummaryBars,
     })
 
-    // قراءة تنفيذية منظمة (1/4 إلى 4/4) في مقدمة التقرير
     const topMachineEntry = Array.from(byMachine.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
     const lowMachineEntry = Array.from(byMachine.entries()).sort((a, b) => a[1].produced - b[1].produced)[0]
     const topShiftEntry = Array.from(byShift.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
@@ -1440,7 +1513,7 @@ export async function analyzeSpreadsheetClientSide(
     insights.unshift(...kpiCards)
   }
 
- return {
+  return {
     rowCount,
     columnCount,
     columnNames,
@@ -1463,4 +1536,3 @@ export async function analyzeSpreadsheetBilingual(file: File): Promise<Bilingual
   ])
   return { ar, en }
 }
-
