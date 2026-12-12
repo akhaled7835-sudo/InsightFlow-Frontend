@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import { extractArabicTokens } from '@/lib/insightTranslator'
+import { decryptClientPayload } from '@/lib/crypto'
+import type { BilingualAnalysisResult } from '@/lib/smartDataAnalyzer'
 import { useParams } from 'next/navigation'
 import { DashboardShell } from '@/components/dashboard/dashboard-shell'
 import { apiRequest, getSession } from '@/lib/api'
@@ -62,6 +64,237 @@ type SmartVisualWidget =
       subtitle: string
       metrics: Array<{ label: string; value: number; pct: number; isNegative: boolean }>
     }
+
+const WIDGET_TEXT_DICT: Record<string, Array<[RegExp, string]>> = {
+  en: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Total First-Grade Finished Output'],
+    [/نسبة الهالك والفرز الثاني/g, 'Scrap & Second-Grade Rate'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Total Operating & Material Cost'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Production Line Efficiency (OEE)'],
+    [/من المستهدف/g, 'of Target'],
+    [/وحدة\/كجم عوادم/g, 'units/kg scrap'],
+    [/عن المعياري/g, 'vs Standard'],
+    [/دقيقة توقف/g, 'min downtime'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Actual vs. Target Output by Machine / Loom'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Actual output (blue line) vs. target quantity (dashed line)'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Production Share by Machine / Line'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 accounts for $2 ($3) of total output'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 produces $2 ($3) of total output'],
+    [/نول رقم (\d+)/g, 'Loom #$1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+  de: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Gesamte Erstklassige Fertigproduktion'],
+    [/Total First-Grade Finished Output/gi, 'Gesamte Erstklassige Fertigproduktion'],
+    [/نسبة الهالك والفرز الثاني/g, 'Ausschuss- und B-Ware-Quote'],
+    [/Scrap & Second-Grade Rate/gi, 'Ausschuss- und B-Ware-Quote'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Gesamte Betriebs- und Materialkosten'],
+    [/Total Operating & Material Cost/gi, 'Gesamte Betriebs- und Materialkosten'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Anlageneffizienz (OEE)'],
+    [/Production Line Efficiency \(OEE\)/gi, 'Anlageneffizienz (OEE)'],
+    [/من المستهدف/g, 'vom Zielwert'],
+    [/of Target/gi, 'vom Zielwert'],
+    [/وحدة\/كجم عوادم/g, 'Einheiten/kg Ausschuss'],
+    [/units\/kg scrap/gi, 'Einheiten/kg Ausschuss'],
+    [/عن المعياري/g, 'ggü. Standard'],
+    [/vs Standard/gi, 'ggü. Standard'],
+    [/دقيقة توقف/g, 'Min. Stillstand'],
+    [/min downtime/gi, 'Min. Stillstand'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Ist- vs. Soll-Produktion nach Maschine / Webstuhl'],
+    [/Actual vs\. Target Output by Machine \/ Loom/gi, 'Ist- vs. Soll-Produktion nach Maschine / Webstuhl'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Vergleich der Ist-Produktion (blaue Linie) mit der Zielmenge (gestrichelt)'],
+    [/Actual output \(blue line\) vs\. target quantity \(dashed line\)/gi, 'Vergleich der Ist-Produktion (blaue Linie) mit der Zielmenge (gestrichelt)'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Produktionsanteil nach Maschine / Linie'],
+    [/Production Share by Machine \/ Line/gi, 'Produktionsanteil nach Maschine / Linie'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 erzielt $2 ($3) der Gesamtproduktion'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 produziert $2 ($3) der Gesamtproduktion'],
+    [/نول رقم (\d+)/g, 'Webstuhl Nr. $1'],
+    [/Loom #(\d+)/gi, 'Webstuhl Nr. $1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+  fr: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Production Totale Premier Choix'],
+    [/Total First-Grade Finished Output/gi, 'Production Totale Premier Choix'],
+    [/نسبة الهالك والفرز الثاني/g, 'Taux de Rebut et Second Choix'],
+    [/Scrap & Second-Grade Rate/gi, 'Taux de Rebut et Second Choix'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Coût Total d’Exploitation et Matières'],
+    [/Total Operating & Material Cost/gi, 'Coût Total d’Exploitation et Matières'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Efficacité des Lignes (TRS / OEE)'],
+    [/Production Line Efficiency \(OEE\)/gi, 'Efficacité des Lignes (TRS / OEE)'],
+    [/من المستهدف/g, 'de l’objectif'],
+    [/of Target/gi, 'de l’objectif'],
+    [/وحدة\/كجم عوادم/g, 'unités/kg rebut'],
+    [/units\/kg scrap/gi, 'unités/kg rebut'],
+    [/عن المعياري/g, 'vs standard'],
+    [/vs Standard/gi, 'vs standard'],
+    [/دقيقة توقف/g, 'min d’arrêt'],
+    [/min downtime/gi, 'min d’arrêt'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Production Réelle vs Objectif par Machine / Métier'],
+    [/Actual vs\. Target Output by Machine \/ Loom/gi, 'Production Réelle vs Objectif par Machine / Métier'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Production réelle (ligne bleue) vs quantité cible (pointillés)'],
+    [/Actual output \(blue line\) vs\. target quantity \(dashed line\)/gi, 'Production réelle (ligne bleue) vs quantité cible (pointillés)'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Part de Production par Machine / Ligne'],
+    [/Production Share by Machine \/ Line/gi, 'Part de Production par Machine / Ligne'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 représente $2 ($3) de la production totale'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 produit $2 ($3) de la production totale'],
+    [/نول رقم (\d+)/g, 'Métier n°$1'],
+    [/Loom #(\d+)/gi, 'Métier n°$1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+  es: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Producción Total de Primera Calidad'],
+    [/Total First-Grade Finished Output/gi, 'Producción Total de Primera Calidad'],
+    [/نسبة الهالك والفرز الثاني/g, 'Tasa de Merma y Segunda Calidad'],
+    [/Scrap & Second-Grade Rate/gi, 'Tasa de Merma y Segunda Calidad'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Costo Total de Operación y Materiales'],
+    [/Total Operating & Material Cost/gi, 'Costo Total de Operación y Materiales'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Eficiencia de Líneas (OEE)'],
+    [/Production Line Efficiency \(OEE\)/gi, 'Eficiencia de Líneas (OEE)'],
+    [/من المستهدف/g, 'de la meta'],
+    [/of Target/gi, 'de la meta'],
+    [/وحدة\/كجم عوادم/g, 'unidades/kg merma'],
+    [/units\/kg scrap/gi, 'unidades/kg merma'],
+    [/عن المعياري/g, 'vs estándar'],
+    [/vs Standard/gi, 'vs estándar'],
+    [/دقيقة توقف/g, 'min de parada'],
+    [/min downtime/gi, 'min de parada'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Producción Real vs. Meta por Máquina / Telar'],
+    [/Actual vs\. Target Output by Machine \/ Loom/gi, 'Producción Real vs. Meta por Máquina / Telar'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Producción real (línea azul) frente a cantidad meta (discontinua)'],
+    [/Actual output \(blue line\) vs\. target quantity \(dashed line\)/gi, 'Producción real (línea azul) frente a cantidad meta (discontinua)'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Participación de Producción por Máquina / Línea'],
+    [/Production Share by Machine \/ Line/gi, 'Participación de Producción por Máquina / Línea'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 representa el $2 ($3) de la producción total'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 produce el $2 ($3) de la producción total'],
+    [/نول رقم (\d+)/g, 'Telar N.º $1'],
+    [/Loom #(\d+)/gi, 'Telar N.º $1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+  it: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Produzione Totale Prima Scelta'],
+    [/Total First-Grade Finished Output/gi, 'Produzione Totale Prima Scelta'],
+    [/نسبة الهالك والفرز الثاني/g, 'Tasso di Scarto e Seconda Scelta'],
+    [/Scrap & Second-Grade Rate/gi, 'Tasso di Scarto e Seconda Scelta'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Costo Totale Operativo e Materiali'],
+    [/Total Operating & Material Cost/gi, 'Costo Totale Operativo e Materiali'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Efficienza Linee di Produzione (OEE)'],
+    [/Production Line Efficiency \(OEE\)/gi, 'Efficienza Linee di Produzione (OEE)'],
+    [/من المستهدف/g, 'dell’obiettivo'],
+    [/of Target/gi, 'dell’obiettivo'],
+    [/وحدة\/كجم عوادم/g, 'unità/kg scarto'],
+    [/units\/kg scrap/gi, 'unità/kg scarto'],
+    [/عن المعياري/g, 'vs standard'],
+    [/vs Standard/gi, 'vs standard'],
+    [/دقيقة توقف/g, 'min di fermo'],
+    [/min downtime/gi, 'min di fermo'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Produzione Effettiva vs. Obiettivo per Macchina / Telaio'],
+    [/Actual vs\. Target Output by Machine \/ Loom/gi, 'Produzione Effettiva vs. Obiettivo per Macchina / Telaio'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Produzione effettiva (linea blu) vs quantità obiettivo (tratteggiata)'],
+    [/Actual output \(blue line\) vs\. target quantity \(dashed line\)/gi, 'Produzione effettiva (linea blu) vs quantità obiettivo (tratteggiata)'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Quota di Produzione per Macchina / Linea'],
+    [/Production Share by Machine \/ Line/gi, 'Quota di Produzione per Macchina / Linea'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 rappresenta il $2 ($3) della produzione totale'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 produce il $2 ($3) della produzione totale'],
+    [/نول رقم (\d+)/g, 'Telaio n. $1'],
+    [/Loom #(\d+)/gi, 'Telaio n. $1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+  ru: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Общий выпуск 1-го сорта'],
+    [/Total First-Grade Finished Output/gi, 'Общий выпуск 1-го сорта'],
+    [/نسبة الهالك والفرز الثاني/g, 'Доля брака и 2-го сорта'],
+    [/Scrap & Second-Grade Rate/gi, 'Доля брака и 2-го сорта'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Общие затраты на сырьё и работу'],
+    [/Total Operating & Material Cost/gi, 'Общие затраты на сырьё и работу'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Эффективность линий (OEE)'],
+    [/Production Line Efficiency \(OEE\)/gi, 'Эффективность линий (OEE)'],
+    [/من المستهدف/g, 'от плана'],
+    [/of Target/gi, 'от плана'],
+    [/وحدة\/كجم عوادم/g, 'ед./кг брака'],
+    [/units\/kg scrap/gi, 'ед./кг брака'],
+    [/عن المعياري/g, 'от нормы'],
+    [/vs Standard/gi, 'от нормы'],
+    [/دقيقة توقف/g, 'мин. простоя'],
+    [/min downtime/gi, 'мин. простоя'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Фактический и плановый выпуск по станкам'],
+    [/Actual vs\. Target Output by Machine \/ Loom/gi, 'Фактический и плановый выпуск по станкам'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Сравнение факта (синяя линия) с планом (пунктир)'],
+    [/Actual output \(blue line\) vs\. target quantity \(dashed line\)/gi, 'Сравнение факта (синяя линия) с планом (пунктир)'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Доля выпуска по станкам / линиям'],
+    [/Production Share by Machine \/ Line/gi, 'Доля выпуска по станкам / линиям'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 обеспечивает $2 ($3) общего выпуска'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 производит $2 ($3) общего выпуска'],
+    [/نول رقم (\d+)/g, 'Станок №$1'],
+    [/Loom #(\d+)/gi, 'Станок №$1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+  tr: [
+    [/إجمالي الإنتاج التام \(الفرز الأول\)/g, 'Toplam 1. Kalite Bitmiş Üretim'],
+    [/Total First-Grade Finished Output/gi, 'Toplam 1. Kalite Bitmiş Üretim'],
+    [/نسبة الهالك والفرز الثاني/g, 'Fire ve 2. Kalite Oranı'],
+    [/Scrap & Second-Grade Rate/gi, 'Fire ve 2. Kalite Oranı'],
+    [/إجمالي تكلفة التشغيل والخامات/g, 'Toplam İşletme ve Hammadde Maliyeti'],
+    [/Total Operating & Material Cost/gi, 'Toplam İşletme ve Hammadde Maliyeti'],
+    [/كفاءة خطوط الإنتاج \(OEE\)/g, 'Üretim Hattı Verimliliği (OEE)'],
+    [/Production Line Efficiency \(OEE\)/gi, 'Üretim Hattı Verimliliği (OEE)'],
+    [/من المستهدف/g, 'hedef gerçekleşme'],
+    [/of Target/gi, 'hedef gerçekleşme'],
+    [/وحدة\/كجم عوادم/g, 'birim/kg fire'],
+    [/units\/kg scrap/gi, 'birim/kg fire'],
+    [/عن المعياري/g, 'standart farkı'],
+    [/vs Standard/gi, 'standart farkı'],
+    [/دقيقة توقف/g, 'dk duruş'],
+    [/min downtime/gi, 'dk duruş'],
+    [/الإنتاج الفعلي مقابل المستهدف حسب الماكينة \/ النول/g, 'Makine / Tezgah Bazında Fiili ve Hedef Üretim'],
+    [/Actual vs\. Target Output by Machine \/ Loom/gi, 'Makine / Tezgah Bazında Fiili ve Hedef Üretim'],
+    [/مقارنة الإنتاج الفعلي \(الخط الأزرق\) بالكمية المستهدفة \(الخط المتقطع\)/g, 'Fiili üretim (mavi çizgi) ve hedef miktar (kesikli çizgi) karşılaştırması'],
+    [/Actual output \(blue line\) vs\. target quantity \(dashed line\)/gi, 'Fiili üretim (mavi çizgi) ve hedef miktar (kesikli çizgi) karşılaştırması'],
+    [/حصة الإنتاج حسب الماكينة \/ الخط/g, 'Makine / Hat Bazında Üretim Payı'],
+    [/Production Share by Machine \/ Line/gi, 'Makine / Hat Bazında Üretim Payı'],
+    [/تستحوذ \(([^)]+)\) على نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 toplam üretimin $2 ($3) payına sahip'],
+    [/تنتج \(([^)]+)\) نسبة ([\d.]+%) \(([^)]+)\) من إجمالي الإنتاج/g, '$1 toplam üretimin $2 ($3) kısmını üretiyor'],
+    [/نول رقم (\d+)/g, 'Tezgah No $1'],
+    [/Loom #(\d+)/gi, 'Tezgah No $1'],
+    [/تويوتا إير جيت/g, 'Toyota Air-Jet'],
+    [/بيكانول/g, 'Picanol'],
+    [/سولزر/g, 'Sulzer'],
+  ],
+}
+
+function translateWidgetLabel(
+  text: string,
+  lang: string,
+  dynamicDict: Record<string, string>
+): string {
+  if (!text || lang === 'ar') return text
+  let out = text
+  const rules = WIDGET_TEXT_DICT[lang] || WIDGET_TEXT_DICT.en || []
+  for (const [pattern, replacement] of rules) {
+    out = out.replace(pattern, replacement)
+  }
+  const trimmed = out.trim()
+  if (dynamicDict[trimmed]) {
+    return dynamicDict[trimmed]!
+  }
+  for (const [k, v] of Object.entries(dynamicDict)) {
+    if (k && out.includes(k)) {
+      out = out.split(k).join(v)
+    }
+  }
+  return out
+}
 
 function formatCompactNumber(val: number | string): string {
   if (typeof val === 'string') {
@@ -537,6 +770,25 @@ export default function ProjectDashboardPage() {
             const fname = rf.fileName || rf.originalFileName || rf.name || 'Dataset'
             const localMatch = cachedMap.get(dsId) || cachedMap.get(fname)
 
+            let bilingualData: BilingualAnalysisResult | undefined =
+              localMatch?.analysisBilingual
+
+            if (!bilingualData && dsId) {
+              const encryptedVault =
+                localMatch?.encryptedVaultPayload ||
+                localStorage.getItem(`insightflow_zk_dataset_${dsId}`)
+              if (encryptedVault) {
+                const decrypted = await decryptClientPayload<{
+                  analysisBilingual?: BilingualAnalysisResult
+                }>(encryptedVault, {}).catch(
+                  () => ({} as { analysisBilingual?: BilingualAnalysisResult })
+                )
+                if (decrypted?.analysisBilingual) {
+                  bilingualData = decrypted.analysisBilingual
+                }
+              }
+            }
+
             let insightsList: any[] =
               Array.isArray(localMatch?.insights) && localMatch.insights.length > 0
                 ? localMatch.insights
@@ -581,6 +833,7 @@ export default function ProjectDashboardPage() {
               rowCount: rows,
               columnCount: cols,
               insights: insightsList,
+              analysisBilingual: bilingualData,
               smartKpis: localMatch?.smartKpis ?? rf.smartKpis,
               smartWidgets: localMatch?.smartWidgets ?? rf.smartWidgets,
               uploadedAt:
@@ -613,30 +866,58 @@ export default function ProjectDashboardPage() {
   const rawInsights: Array<{ title: string; description: string }> = activeDataset?.insights ?? []
 
   useEffect(() => {
-    if (lang === 'ar' || rawInsights.length === 0) {
+    if (lang === 'ar' || !activeDataset) {
       setTranslatedMap({})
       return
     }
 
-    const tokens = extractArabicTokens(rawInsights)
+    const tokenSamples: Array<{ title: string; description: string }> = [...rawInsights]
+    if (Array.isArray(activeDataset?.smartKpis)) {
+      activeDataset.smartKpis.forEach((k: any) =>
+        tokenSamples.push({ title: k.title || '', description: k.change || '' })
+      )
+    }
+    if (Array.isArray(activeDataset?.smartWidgets)) {
+      activeDataset.smartWidgets.forEach((w: any) => {
+        tokenSamples.push({ title: w.title || '', description: w.subtitle || '' })
+        if (w.primaryLabel) {
+          tokenSamples.push({ title: w.primaryLabel, description: '' })
+        }
+        if (Array.isArray(w.points)) {
+          w.points.forEach((p: any) => tokenSamples.push({ title: p.label || '', description: '' }))
+        }
+        if (Array.isArray(w.items)) {
+          w.items.forEach((it: any) => tokenSamples.push({ title: it.label || '', description: '' }))
+        }
+        if (Array.isArray(w.metrics)) {
+          w.metrics.forEach((m: any) => tokenSamples.push({ title: m.label || '', description: '' }))
+        }
+      })
+    }
+
+    const tokens = extractArabicTokens(tokenSamples)
     if (tokens.length === 0) return
 
     const cacheKey = `insightflow_all_tokens_${lang}`
+    let cachedDict: Record<string, string> = {}
     try {
       const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null')
       if (cached && typeof cached === 'object') {
+        cachedDict = cached
         setTranslatedMap(cached)
-        return
       }
     } catch {
       // ignore
     }
 
+    const missing = tokens.filter((tk) => !cachedDict[tk])
+    if (missing.length === 0) return
+
     fetch('/api/copilot/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        message: `Translate each short Arabic word/phrase in this array into language "${lang}". Return ONLY a valid JSON object {"original": "translation"}:\n${JSON.stringify(tokens)}`,
+        message: `Translate each short Arabic word/phrase in this array into language "${lang}". Return ONLY a valid JSON object {"original": "translation"}:\n${JSON.stringify(missing)}`,
       }),
     })
       .then((r) => r.json())
@@ -656,14 +937,10 @@ export default function ProjectDashboardPage() {
         }
       })
       .catch(() => null)
-  }, [lang, rawInsights])
+  }, [lang, activeDataset, rawInsights])
 
   const tr = useCallback(
-    (text: string) => {
-      if (!text || lang === 'ar') return text
-      const trimmed = text.trim()
-      return translatedMap[trimmed] || text
-    },
+    (text: string) => translateWidgetLabel(text, lang, translatedMap),
     [lang, translatedMap]
   )
 
@@ -680,16 +957,68 @@ export default function ProjectDashboardPage() {
     return 0
   }, [activeDataset, rawInsights])
 
-  const { smartWidgets, businessKpis } = useMemo(() => {
+ const { smartWidgets, businessKpis } = useMemo(() => {
+    const bilingualEn = activeDataset?.analysisBilingual?.en as any
+    const sourceKpis =
+      lang !== 'ar' && Array.isArray(bilingualEn?.smartKpis) && bilingualEn.smartKpis.length > 0
+        ? bilingualEn.smartKpis
+        : activeDataset?.smartKpis
+    const sourceWidgets =
+      lang !== 'ar' && Array.isArray(bilingualEn?.smartWidgets) && bilingualEn.smartWidgets.length > 0
+        ? bilingualEn.smartWidgets
+        : activeDataset?.smartWidgets
+
     if (
-      Array.isArray(activeDataset?.smartKpis) &&
-      activeDataset.smartKpis.length > 0 &&
-      Array.isArray(activeDataset?.smartWidgets) &&
-      activeDataset.smartWidgets.length > 0
+      Array.isArray(sourceKpis) &&
+      sourceKpis.length > 0 &&
+      Array.isArray(sourceWidgets) &&
+      sourceWidgets.length > 0
     ) {
+      const localizedKpis = sourceKpis.map((k: any) => ({
+        ...k,
+        title: tr(k.title || ''),
+        change: tr(k.change || ''),
+      }))
+
+      const localizedWidgets = (sourceWidgets as SmartVisualWidget[]).map((w) => {
+        if (w.chartType === 'trend_line') {
+          return {
+            ...w,
+            title: tr(w.title),
+            subtitle: tr(w.subtitle),
+            points: w.points.map((p) => ({ ...p, label: tr(p.label) })),
+          }
+        }
+        if (w.chartType === 'donut_share') {
+          return {
+            ...w,
+            title: tr(w.title),
+            subtitle: tr(w.subtitle),
+            primaryLabel: tr(w.primaryLabel),
+          }
+        }
+        if (w.chartType === 'comparison_bar') {
+          return {
+            ...w,
+            title: tr(w.title),
+            subtitle: tr(w.subtitle),
+            items: w.items.map((it) => ({ ...it, label: tr(it.label) })),
+          }
+        }
+        if (w.chartType === 'metric_distribution') {
+          return {
+            ...w,
+            title: tr(w.title),
+            subtitle: tr(w.subtitle),
+            metrics: w.metrics.map((m) => ({ ...m, label: tr(m.label) })),
+          }
+        }
+        return w
+      })
+
       return {
-        smartWidgets: activeDataset.smartWidgets as SmartVisualWidget[],
-        businessKpis: activeDataset.smartKpis,
+        smartWidgets: localizedWidgets,
+        businessKpis: localizedKpis,
       }
     }
 
