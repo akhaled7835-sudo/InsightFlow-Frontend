@@ -8,6 +8,8 @@ import { apiRequest } from '@/lib/api'
 import { useWorkspaceRole } from '@/lib/useWorkspaceRole'
 import { useTranslation, SUPPORTED_LANGUAGES } from '@/lib/i18n'
 import { extractArabicTokens, formatLocalizedInsights } from '@/lib/insightTranslator'
+import { decryptClientPayload } from '@/lib/crypto'
+import type { BilingualAnalysisResult } from '@/lib/smartDataAnalyzer'
 import {
   FileText,
   Sparkles,
@@ -32,6 +34,7 @@ type ProjectReportItem = {
   columnCount: number
   uploadedAt: string
   insights: Array<{ title: string; description: string; severity?: string }>
+  analysisBilingual?: BilingualAnalysisResult
 }
 
 function cleanMarkdownSymbols(text: string): string {
@@ -144,6 +147,29 @@ function resolveActualRowCount(rep: ProjectReportItem): number {
   return rep.rowCount || 0
 }
 
+function resolveInsightsForLang(
+  rep: ProjectReportItem,
+  lang: string,
+  tokenDict: Record<string, string>
+): Array<{ title: string; description: string; severity?: string }> {
+  if (rep.analysisBilingual) {
+    const chosen = lang === 'en' ? rep.analysisBilingual.en : rep.analysisBilingual.ar
+    if (chosen && Array.isArray(chosen.insights) && chosen.insights.length > 0) {
+      return chosen.insights
+    }
+  }
+
+  if (rep.insights.length > 0) {
+    const formattedList = formatLocalizedInsights(rep.insights, lang, tokenDict)
+    return formattedList.map((item, idx) => ({
+      ...item,
+      severity: rep.insights[idx]?.severity,
+    }))
+  }
+
+  return []
+}
+
 function ReportsContent() {
   const searchParams = useSearchParams()
   const initialProjectId = searchParams?.get('projectId') || 'all'
@@ -241,10 +267,32 @@ function ReportsContent() {
                 const rows = localMatch?.rowCount ?? ds.rowCount ?? 0
                 const cols = localMatch?.columnCount ?? ds.columnCount ?? 0
 
+                let bilingualData: BilingualAnalysisResult | undefined =
+                  localMatch?.analysisBilingual
+
+                if (!bilingualData && dsId) {
+                  const encryptedVault =
+                    localMatch?.encryptedVaultPayload ||
+                    localStorage.getItem(`insightflow_zk_dataset_${dsId}`)
+                  if (encryptedVault) {
+                    const decrypted = await decryptClientPayload<{
+                      analysisBilingual?: BilingualAnalysisResult
+                    }>(encryptedVault, {}).catch(() => ({} as { analysisBilingual?: BilingualAnalysisResult }))
+                    if (decrypted?.analysisBilingual) {
+                      bilingualData = decrypted.analysisBilingual
+                    }
+                  }
+                }
+
                 let insList: Array<{ title: string; description: string; severity?: string }> =
                   Array.isArray(localMatch?.insights) && localMatch.insights.length > 0
                     ? localMatch.insights
                     : []
+
+                if (insList.length === 0 && bilingualData) {
+                  insList =
+                    lang === 'en' ? bilingualData.en.insights : bilingualData.ar.insights
+                }
 
                 if (insList.length === 0 && dsId) {
                   const insRes = await apiRequest<any>(
@@ -281,6 +329,7 @@ function ReportsContent() {
                   rowCount: rows,
                   columnCount: cols,
                   insights: insList,
+                  analysisBilingual: bilingualData,
                   uploadedAt,
                 })
 
@@ -294,6 +343,7 @@ function ReportsContent() {
                   columnCount: cols,
                   uploadedAt,
                   insights: insList,
+                  analysisBilingual: bilingualData,
                 })
               })
             )
@@ -321,7 +371,8 @@ function ReportsContent() {
   }, [activeWorkspaceId, roleLoading])
 
   useEffect(() => {
-    if (lang === 'ar' || reports.length === 0) {
+    const legacyReports = reports.filter((r) => !r.analysisBilingual)
+    if (lang === 'ar' || legacyReports.length === 0) {
       setTokenDict({})
       return
     }
@@ -339,7 +390,9 @@ function ReportsContent() {
     }
 
     const allTokens = new Set<string>()
-    reports.forEach((r) => extractArabicTokens(r.insights).forEach((tk) => allTokens.add(tk)))
+    legacyReports.forEach((r) =>
+      extractArabicTokens(r.insights).forEach((tk) => allTokens.add(tk))
+    )
     const missingTokens = Array.from(allTokens).filter((tk) => !cachedDict[tk])
     if (missingTokens.length === 0) return
 
@@ -373,11 +426,7 @@ function ReportsContent() {
     const key = `${rep.projectId}-${rep.fileName}`
     setDownloadingKey(key)
     try {
-      const formattedList = formatLocalizedInsights(rep.insights, lang, tokenDict)
-      const activeInsights = formattedList.map((item, idx) => ({
-        ...item,
-        severity: rep.insights[idx]?.severity,
-      }))
+      const activeInsights = resolveInsightsForLang(rep, lang, tokenDict)
       const actualRows = resolveActualRowCount(rep)
       const dir = currentLangObj.direction
       const formattedDate = new Date().toLocaleDateString('en-GB')
@@ -626,20 +675,16 @@ function ReportsContent() {
             const itemKey = `${rep.projectId}-${rep.fileName}`
             const isDownloading = downloadingKey === itemKey
             const actualRows = resolveActualRowCount(rep)
-            const formattedList =
-              rep.insights.length > 0
-                ? formatLocalizedInsights(rep.insights, lang, tokenDict)
+            const resolvedList = resolveInsightsForLang(rep, lang, tokenDict)
+            const displayedInsights =
+              resolvedList.length > 0
+                ? resolvedList
                 : [
                     {
                       title: `${t.reportDatasetLabel}: ${rep.fileName}`,
                       description: `${actualRows.toLocaleString('en-US')} ${t.recordsLabel} & ${rep.columnCount} ${t.dimensionsAnalyzed}.`,
                     },
                   ]
-
-            const displayedInsights = formattedList.map((item, idx) => ({
-              ...item,
-              severity: rep.insights[idx]?.severity,
-            }))
 
             return (
               <div

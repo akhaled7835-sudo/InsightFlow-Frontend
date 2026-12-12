@@ -18,14 +18,14 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { apiRequest, ApiError, API_BASE_URL, TOKEN_KEY, getLang } from '@/lib/api'
+import { apiRequest, ApiError, getLang } from '@/lib/api'
 import { useTranslation } from '@/lib/i18n'
 import { useWorkspaceRole } from '@/lib/useWorkspaceRole'
 import { DashboardShell } from '@/components/dashboard/dashboard-shell'
 import { ZeroKnowledgeBadge } from '@/components/zero-knowledge-badge'
 import { encryptClientPayload, decryptClientPayload } from '@/lib/crypto'
-import { extractArabicTokens, formatLocalizedInsights } from '@/lib/insightTranslator'
-import { analyzeSpreadsheetClientSide } from '@/lib/smartDataAnalyzer'
+import { formatLocalizedInsights } from '@/lib/insightTranslator'
+import { analyzeSpreadsheetBilingual, type BilingualAnalysisResult } from '@/lib/smartDataAnalyzer'
 
 type FileStatus = 'uploading' | 'processing' | 'success' | 'error'
 
@@ -41,6 +41,7 @@ type UploadFile = {
   rows?: number
   columns?: number
   insights?: Array<{ type?: string; title: string; description: string; severity?: string }>
+  analysisBilingual?: BilingualAnalysisResult
 }
 
 const UPLOAD_LOCALES: Record<
@@ -181,7 +182,7 @@ function UploadPageContent() {
   const [newProjectName, setNewProjectName] = useState('')
   const [creatingProject, setCreatingProject] = useState(false)
   const [exporting, setExporting] = useState(false)
-  const [tokenDict, setTokenDict] = useState<Record<string, string>>({})
+  const [tokenDict] = useState<Record<string, string>>({})
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -278,8 +279,8 @@ function UploadPageContent() {
       }
 
       try {
-        // تحليل كامل محلياً في المتصفح (Zero-Knowledge) لاستخراج المؤشرات المالية والمخزون بدقة 100%
-        const localAnalysisPromise = analyzeSpreadsheetClientSide(f, lang || 'ar')
+        // تحليل كامل ثنائي اللغة (العربية + الإنجليزية) محلياً في المتصفح (Zero-Knowledge)
+        const bilingualAnalysisPromise = analyzeSpreadsheetBilingual(f)
 
         const formData = new FormData()
         formData.append('file', f)
@@ -304,16 +305,17 @@ function UploadPageContent() {
           }).catch(() => null)
         }
 
-        const localResult = await localAnalysisPromise
-        const rows = localResult.rowCount
-        const columns = localResult.columnCount
-        const normalizedRawInsights = localResult.insights
+        const bilingualResult = await bilingualAnalysisPromise
+        const activeResult = (lang || 'ar') === 'en' ? bilingualResult.en : bilingualResult.ar
+        const rows = activeResult.rowCount
+        const columns = activeResult.columnCount
 
         const encryptedVaultPayload = await encryptClientPayload({
-          sampleRows: localResult.sampleRows,
-          insights: normalizedRawInsights,
-          smartKpis: localResult.kpis,
-          smartWidgets: localResult.widgets,
+          sampleRows: activeResult.sampleRows,
+          insights: activeResult.insights,
+          smartKpis: activeResult.kpis,
+          smartWidgets: activeResult.widgets,
+          analysisBilingual: bilingualResult,
         })
 
         const newDatasetRecord = {
@@ -324,11 +326,12 @@ function UploadPageContent() {
           type: ext(f.name),
           rowCount: rows,
           columnCount: columns,
-          columnNames: localResult.columnNames,
-          sampleRows: localResult.sampleRows,
-          insights: normalizedRawInsights,
-          smartKpis: localResult.kpis,
-          smartWidgets: localResult.widgets,
+          columnNames: activeResult.columnNames,
+          sampleRows: activeResult.sampleRows,
+          insights: activeResult.insights,
+          smartKpis: activeResult.kpis,
+          smartWidgets: activeResult.widgets,
+          analysisBilingual: bilingualResult,
           encryptedVaultPayload,
           encryptionAlgorithm: 'AES-256-GCM',
           uploadedAt: new Date().toISOString(),
@@ -355,7 +358,8 @@ function UploadPageContent() {
                   status: 'success',
                   rows,
                   columns,
-                  insights: normalizedRawInsights,
+                  insights: activeResult.insights,
+                  analysisBilingual: bilingualResult,
                 }
               : x
           )
@@ -430,16 +434,26 @@ function UploadPageContent() {
 
     try {
       const cleanBaseName = fileItem.name.replace(/\.(xlsx|xls|csv)$/i, '')
-      let sourceInsights = fileItem.insights ?? []
+      let sourceInsights =
+        fileItem.analysisBilingual
+          ? activeLang === 'en'
+            ? fileItem.analysisBilingual.en.insights
+            : fileItem.analysisBilingual.ar.insights
+          : fileItem.insights ?? []
 
       if (sourceInsights.length === 0 && fileItem.datasetId) {
         const encryptedVault = localStorage.getItem(`insightflow_zk_dataset_${fileItem.datasetId}`)
         if (encryptedVault) {
-          const decrypted = await decryptClientPayload<{ insights?: typeof sourceInsights }>(
-            encryptedVault,
-            {}
-          )
-          if (Array.isArray(decrypted.insights)) {
+          const decrypted = await decryptClientPayload<{
+            insights?: typeof sourceInsights
+            analysisBilingual?: BilingualAnalysisResult
+          }>(encryptedVault, {})
+          if (decrypted.analysisBilingual) {
+            sourceInsights =
+              activeLang === 'en'
+                ? decrypted.analysisBilingual.en.insights
+                : decrypted.analysisBilingual.ar.insights
+          } else if (Array.isArray(decrypted.insights)) {
             sourceInsights = decrypted.insights
           }
         }
@@ -524,6 +538,11 @@ function UploadPageContent() {
   const latestSuccess = files.find((f) => f.status === 'success')
 
   const localizedLatestInsights = useMemo(() => {
+    if (latestSuccess?.analysisBilingual) {
+      return lang === 'en'
+        ? latestSuccess.analysisBilingual.en.insights
+        : latestSuccess.analysisBilingual.ar.insights
+    }
     const rawList = latestSuccess?.insights ?? []
     return formatLocalizedInsights(rawList, lang, tokenDict)
   }, [latestSuccess, lang, tokenDict])

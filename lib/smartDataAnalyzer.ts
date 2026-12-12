@@ -1440,7 +1440,7 @@ export async function analyzeSpreadsheetClientSide(
     insights.unshift(...kpiCards)
   }
 
-  return {
+ return {
     rowCount,
     columnCount,
     columnNames,
@@ -1450,3 +1450,17 @@ export async function analyzeSpreadsheetClientSide(
     insights: sanitizeInsights(insights),
   }
 }
+
+export type BilingualAnalysisResult = {
+  ar: LocalAnalysisResult
+  en: LocalAnalysisResult
+}
+
+export async function analyzeSpreadsheetBilingual(file: File): Promise<BilingualAnalysisResult> {
+  const [ar, en] = await Promise.all([
+    analyzeSpreadsheetClientSide(file, 'ar'),
+    analyzeSpreadsheetClientSide(file, 'en'),
+  ])
+  return { ar, en }
+}
+
