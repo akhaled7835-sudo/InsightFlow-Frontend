@@ -25,6 +25,8 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 
+type InsightItem = { title: string; description: string; severity?: string }
+
 type ProjectReportItem = {
   projectId: string
   projectName: string
@@ -33,7 +35,7 @@ type ProjectReportItem = {
   rowCount: number
   columnCount: number
   uploadedAt: string
-  insights: Array<{ title: string; description: string; severity?: string }>
+  insights: InsightItem[]
   analysisBilingual?: BilingualAnalysisResult
 }
 
@@ -150,13 +152,32 @@ function resolveActualRowCount(rep: ProjectReportItem): number {
 function resolveInsightsForLang(
   rep: ProjectReportItem,
   lang: string,
-  tokenDict: Record<string, string>
-): Array<{ title: string; description: string; severity?: string }> {
+  tokenDict: Record<string, string>,
+  multiLangCache: Record<string, InsightItem[]>
+): InsightItem[] {
+  const reportCacheKey = `${lang}::${rep.projectId}::${rep.fileName}`
+
+  // 1. العربية أو الإنجليزية مباشرة من التحليل ثنائي اللغة المحفوظ
   if (rep.analysisBilingual) {
-    const chosen = lang === 'en' ? rep.analysisBilingual.en : rep.analysisBilingual.ar
-    if (chosen && Array.isArray(chosen.insights) && chosen.insights.length > 0) {
-      return chosen.insights
+    if (lang === 'ar' && rep.analysisBilingual.ar?.insights?.length) {
+      return rep.analysisBilingual.ar.insights
     }
+    if (lang === 'en' && rep.analysisBilingual.en?.insights?.length) {
+      return rep.analysisBilingual.en.insights
+    }
+    // 2. باقي اللغات الـ 6: إرجاع النسخة المترجمة المخزنة في الكاش إن وجدت
+    if (multiLangCache[reportCacheKey]?.length) {
+      return multiLangCache[reportCacheKey]!
+    }
+    // عرض الإنجليزية مؤقتاً لحين اكتمال ترجمتها للغة المختارة خلال ثانية
+    if (rep.analysisBilingual.en?.insights?.length) {
+      return rep.analysisBilingual.en.insights
+    }
+  }
+
+  // 3. التوافق مع الملفات القديمة
+  if (multiLangCache[reportCacheKey]?.length) {
+    return multiLangCache[reportCacheKey]!
   }
 
   if (rep.insights.length > 0) {
@@ -182,6 +203,7 @@ function ReportsContent() {
   const [loading, setLoading] = useState(true)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
   const [tokenDict, setTokenDict] = useState<Record<string, string>>({})
+  const [multiLangCache, setMultiLangCache] = useState<Record<string, InsightItem[]>>({})
 
   const currentLangObj =
     SUPPORTED_LANGUAGES.find((l) => l.code === lang) || SUPPORTED_LANGUAGES[0]!
@@ -277,14 +299,16 @@ function ReportsContent() {
                   if (encryptedVault) {
                     const decrypted = await decryptClientPayload<{
                       analysisBilingual?: BilingualAnalysisResult
-                    }>(encryptedVault, {}).catch(() => ({} as { analysisBilingual?: BilingualAnalysisResult }))
+                    }>(encryptedVault, {}).catch(
+                      () => ({} as { analysisBilingual?: BilingualAnalysisResult })
+                    )
                     if (decrypted?.analysisBilingual) {
                       bilingualData = decrypted.analysisBilingual
                     }
                   }
                 }
 
-                let insList: Array<{ title: string; description: string; severity?: string }> =
+                let insList: InsightItem[] =
                   Array.isArray(localMatch?.insights) && localMatch.insights.length > 0
                     ? localMatch.insights
                     : []
@@ -370,6 +394,82 @@ function ReportsContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspaceId, roleLoading])
 
+  // ترجمة تلقائية وحفظ في الكاش لباقي اللغات الـ 6 (fr, de, es, it, ru, tr, إلخ)
+  useEffect(() => {
+    if (lang === 'ar' || lang === 'en' || reports.length === 0) return
+
+    const storageCacheKey = `insightflow_multilang_reports_${lang}`
+    let storedMap: Record<string, InsightItem[]> = {}
+    try {
+      const parsed = JSON.parse(localStorage.getItem(storageCacheKey) || 'null')
+      if (parsed && typeof parsed === 'object') {
+        storedMap = parsed
+        setMultiLangCache((prev) => ({ ...prev, ...parsed }))
+      }
+    } catch {
+      // ignore
+    }
+
+    const targetLangName = currentLangObj.nativeName || lang
+
+    reports.forEach((rep) => {
+      const reportCacheKey = `${lang}::${rep.projectId}::${rep.fileName}`
+      if (storedMap[reportCacheKey]?.length) return
+
+      const baseInsights =
+        rep.analysisBilingual?.en?.insights?.length
+          ? rep.analysisBilingual.en.insights
+          : rep.insights
+
+      if (!baseInsights || baseInsights.length === 0) return
+
+      const payloadToTranslate = baseInsights.map((ins) => ({
+        title: ins.title,
+        description: ins.description,
+      }))
+
+      fetch('/api/copilot/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Translate all "title" and "description" values in the following JSON array accurately into ${targetLangName} (language code: "${lang}"). Keep all numbers, percentages, currency values, and technical terms accurate. Return ONLY a valid JSON array with the exact same structure [{"title": "...", "description": "..."}] and no markdown:\n${JSON.stringify(payloadToTranslate)}`,
+        }),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          const raw = (data?.reply || '').replace(/```json|```/g, '').trim()
+          const s = raw.indexOf('[')
+          const e = raw.lastIndexOf(']')
+          if (s !== -1 && e !== -1) {
+            const translatedArr = JSON.parse(raw.slice(s, e + 1))
+            if (Array.isArray(translatedArr) && translatedArr.length > 0) {
+              const mergedInsights: InsightItem[] = translatedArr.map((item: any, idx: number) => ({
+                title: item?.title || baseInsights[idx]?.title || '',
+                description: item?.description || baseInsights[idx]?.description || '',
+                severity: baseInsights[idx]?.severity,
+              }))
+
+              setMultiLangCache((prev) => {
+                const next = { ...prev, [reportCacheKey]: mergedInsights }
+                try {
+                  const existingStored = JSON.parse(localStorage.getItem(storageCacheKey) || '{}')
+                  localStorage.setItem(
+                    storageCacheKey,
+                    JSON.stringify({ ...existingStored, [reportCacheKey]: mergedInsights })
+                  )
+                } catch {
+                  // ignore
+                }
+                return next
+              })
+            }
+          }
+        })
+        .catch(() => null)
+    })
+  }, [reports, lang, currentLangObj.nativeName])
+
+  // دعم ترجمة الكلمات العربية للملفات القديمة جداً التي لا تحتوي على analysisBilingual
   useEffect(() => {
     const legacyReports = reports.filter((r) => !r.analysisBilingual)
     if (lang === 'ar' || legacyReports.length === 0) {
@@ -426,7 +526,7 @@ function ReportsContent() {
     const key = `${rep.projectId}-${rep.fileName}`
     setDownloadingKey(key)
     try {
-      const activeInsights = resolveInsightsForLang(rep, lang, tokenDict)
+      const activeInsights = resolveInsightsForLang(rep, lang, tokenDict, multiLangCache)
       const actualRows = resolveActualRowCount(rep)
       const dir = currentLangObj.direction
       const formattedDate = new Date().toLocaleDateString('en-GB')
@@ -675,7 +775,7 @@ function ReportsContent() {
             const itemKey = `${rep.projectId}-${rep.fileName}`
             const isDownloading = downloadingKey === itemKey
             const actualRows = resolveActualRowCount(rep)
-            const resolvedList = resolveInsightsForLang(rep, lang, tokenDict)
+            const resolvedList = resolveInsightsForLang(rep, lang, tokenDict, multiLangCache)
             const displayedInsights =
               resolvedList.length > 0
                 ? resolvedList
