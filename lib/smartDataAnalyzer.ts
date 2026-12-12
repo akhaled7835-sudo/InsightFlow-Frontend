@@ -82,7 +82,7 @@ function isNumericValue(val: any): boolean {
 }
 
 function isIdentifierColumn(colName: string): boolean {
-  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id|projectid|project_id)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم\s*الوظيفي|رقم\s*وظيفي|رقم\s*الموظف|كود|الكود|الرقم\s*القومي|رقم\s*قومي|بطاقة/i.test(
+  return /^(id|serial|seq|no|number|code|phone|mobile|tel|ssn|national_id|emp_id|employee_id|staff_id|projectid|project_id|order_id|batch_id|work_order)$|_id$|_code$|_no$|مسلسل|المسلسل|تسلسل|التسلسل|هاتف|الهاتف|موبايل|الموبايل|تليفون|الرقم\s*الوظيفي|رقم\s*وظيفي|رقم\s*الموظف|كود|الكود|الرقم\s*القومي|رقم\s*قومي|بطاقة|أمر\s*التشغيل|رقم\s*التشغيلة/i.test(
     colName.trim()
   )
 }
@@ -140,7 +140,439 @@ export async function analyzeSpreadsheetClientSide(
   }
 
   // =========================================================================
-  // 1. وضع تحليل محفظة مشاريع المقاولات والإنشاءات (Construction Portfolio)
+  // 1. وضع مصانع الغزل والنسيج والإنتاج الصناعي (Textile & Manufacturing)
+  // =========================================================================
+  const prodQtyCol = findColumn(columnNames, [
+    /produced_qty|actual_output|output_qty|production_qty|good_qty|net_production|كمية_الإنتاج|الانتاج_الفعلي|الإنتاج_الفعلي|كمية_الانتاج|إنتاج_تام|المنتج_التام/i,
+  ])
+  const targetQtyCol = findColumn(columnNames, [
+    /target_qty|planned_qty|target_output|planned_production|الكمية_المستهدفة|المستهدف|الإنتاج_المخطط|الانتاج_المخطط/i,
+  ])
+  const scrapCol = findColumn(columnNames, [
+    /scrap|waste|reject|b_grade|defect|هالك|الهالك|عوادم|العوادم|فرز_ثاني|الفرز_الثاني|تالف|معيب/i,
+  ])
+  const rawMatCol = findColumn(columnNames, [
+    /raw_material|yarn_used|cotton_input|input_qty|كمية_الخامات|الخامات_المستخدمة|الغزل_المستخدم|وزن_الخام/i,
+  ])
+  const stdCostCol = findColumn(columnNames, [
+    /standard_cost|std_cost|planned_cost|التكلفة_المعيارية|تكلفة_معيارية/i,
+  ])
+  const actMfgCostCol = findColumn(columnNames, [
+    /actual_cost|production_cost|manufacturing_cost|material_cost|التكلفة_الفعلية|تكلفة_الإنتاج|تكلفة_التشغيل/i,
+  ])
+  const machineCol = findColumn(columnNames, [
+    /machine|loom|line|spindle|ماكينة|الماكينة|نول|النول|خط_الإنتاج|خط_الانتاج/i,
+  ])
+  const shiftCol = findColumn(columnNames, [/shift|وردية|الوردية/i])
+  const fabricCol = findColumn(columnNames, [
+    /fabric|yarn_type|yarn_count|product_type|sku|item|نوع_القماش|القماش|نوع_الغزل|نمرة_الغزل|الصنف|المنتج/i,
+  ])
+  const downtimeCol = findColumn(columnNames, [
+    /downtime|stop_minutes|stoppage|أعطال|توقف|ساعات_التوقف|دقائق_التوقف/i,
+  ])
+
+  if (prodQtyCol && (scrapCol || machineCol || shiftCol || rawMatCol)) {
+    let totalProduced = 0
+    let totalTarget = 0
+    let totalScrap = 0
+    let totalRawInput = 0
+    let totalStdCost = 0
+    let totalActCost = 0
+    let totalDowntime = 0
+
+    const byMachine = new Map<string, { count: number; produced: number; target: number; scrap: number; downtime: number }>()
+    const byShift = new Map<string, { count: number; produced: number; target: number; scrap: number }>()
+    const byFabric = new Map<string, { count: number; produced: number; scrap: number; actCost: number; stdCost: number }>()
+
+    for (const r of rows) {
+      const prod = toNum(r[prodQtyCol])
+      const targ = targetQtyCol ? toNum(r[targetQtyCol]) : prod
+      const scrap = scrapCol ? toNum(r[scrapCol]) : 0
+      const rawIn = rawMatCol ? toNum(r[rawMatCol]) : prod + scrap
+      const sCost = stdCostCol ? toNum(r[stdCostCol]) : 0
+      const aCost = actMfgCostCol ? toNum(r[actMfgCostCol]) : 0
+      const down = downtimeCol ? toNum(r[downtimeCol]) : 0
+
+      totalProduced += prod
+      totalTarget += targ
+      totalScrap += scrap
+      totalRawInput += rawIn
+      totalStdCost += sCost
+      totalActCost += aCost
+      totalDowntime += down
+
+      if (machineCol && r[machineCol]) {
+        const key = String(r[machineCol]).trim()
+        const curr = byMachine.get(key) || { count: 0, produced: 0, target: 0, scrap: 0, downtime: 0 }
+        curr.count++
+        curr.produced += prod
+        curr.target += targ
+        curr.scrap += scrap
+        curr.downtime += down
+        byMachine.set(key, curr)
+      }
+
+      if (shiftCol && r[shiftCol]) {
+        const key = String(r[shiftCol]).trim()
+        const curr = byShift.get(key) || { count: 0, produced: 0, target: 0, scrap: 0 }
+        curr.count++
+        curr.produced += prod
+        curr.target += targ
+        curr.scrap += scrap
+        byShift.set(key, curr)
+      }
+
+      if (fabricCol && r[fabricCol]) {
+        const key = String(r[fabricCol]).trim()
+        const curr = byFabric.get(key) || { count: 0, produced: 0, scrap: 0, actCost: 0, stdCost: 0 }
+        curr.count++
+        curr.produced += prod
+        curr.scrap += scrap
+        curr.actCost += aCost
+        curr.stdCost += sCost
+        byFabric.set(key, curr)
+      }
+    }
+
+    const totalOutputPlusScrap = totalProduced + totalScrap
+    const scrapRatePct = totalOutputPlusScrap > 0 ? ((totalScrap / totalOutputPlusScrap) * 100).toFixed(1) : '0.0'
+    const efficiencyPct = totalTarget > 0 ? ((totalProduced / totalTarget) * 100).toFixed(1) : '100.0'
+    const costVariance = totalActCost - totalStdCost
+    const costVarPct = totalStdCost > 0 ? ((costVariance / totalStdCost) * 100).toFixed(1) : '0.0'
+
+    // تقدير الخسارة المالية من الهالك بناءً على متوسط تكلفة الوحدة
+    const avgUnitCost = totalProduced > 0 && totalActCost > 0 ? totalActCost / totalProduced : 0
+    const scrapFinancialLoss = totalScrap * avgUnitCost
+
+    const kpis: SmartKpi[] = [
+      {
+        title: isAr ? 'إجمالي الإنتاج التام (الفرز الأول)' : 'Net First-Grade Output',
+        value: fmtNum(totalProduced, 0),
+        change: `${efficiencyPct}% ${isAr ? 'من المستهدف' : 'of target'}`,
+        isNegative: Number(efficiencyPct) < 85,
+        sparkline: 'M2 25 L20 20 L38 14 L56 16 L78 5',
+        icon: 'layers',
+      },
+      {
+        title: isAr ? 'نسبة الهالك والفرز الثاني' : 'Scrap & B-Grade Rate',
+        value: `${scrapRatePct}%`,
+        change: `${fmtNum(totalScrap, 0)} ${isAr ? 'وحدة/كجم عوادم' : 'scrap units'}`,
+        isNegative: Number(scrapRatePct) > 4.0,
+        sparkline: 'M2 8 L20 14 L40 18 L60 22 L78 27',
+        icon: 'target',
+      },
+    ]
+
+    if (totalActCost > 0) {
+      kpis.push({
+        title: isAr ? 'إجمالي تكلفة التشغيل والخامات' : 'Total Manufacturing Cost',
+        value: fmtNum(totalActCost, 0),
+        change:
+          totalStdCost > 0
+            ? `${Number(costVarPct) >= 0 ? '+' : ''}${costVarPct}% ${isAr ? 'عن المعياري' : 'vs std'}`
+            : scrapFinancialLoss > 0
+              ? `${isAr ? 'هالك بقيمة' : 'Scrap loss'} ${fmtNum(scrapFinancialLoss, 0)}`
+              : `${fmtNum(rowCount)} ${isAr ? 'أمر تشغيل' : 'batches'}`,
+        isNegative: costVariance > 0,
+        sparkline: 'M2 24 L22 18 L44 12 L62 10 L78 4',
+        icon: 'trend',
+      })
+    }
+
+    if (kpis.length < 4) {
+      kpis.push({
+        title: isAr ? 'كفاءة خطوط الإنتاج (OEE)' : 'Line Efficiency Rate',
+        value: `${efficiencyPct}%`,
+        change:
+          totalDowntime > 0
+            ? `${fmtNum(totalDowntime, 0)} ${isAr ? 'دقيقة توقف' : 'downtime mins'}`
+            : `${fmtNum(rowCount)} ${isAr ? 'تشغيلة' : 'runs'}`,
+        isNegative: Number(efficiencyPct) < 85,
+        sparkline: 'M2 22 L22 17 L42 15 L60 9 L78 4',
+        icon: 'award',
+      })
+    }
+
+    const widgets: SmartChartWidget[] = []
+    const insights: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }> = []
+
+    const completenessPct = (((rowCount * columnCount - missingValuesCount) / (rowCount * columnCount)) * 100).toFixed(0)
+    insights.push({
+      title: isAr ? `اكتمال سجلات الإنتاج والجودة بنسبة ${completenessPct}%` : `Production Log Completeness: ${completenessPct}%`,
+      description: isAr
+        ? `تم تحليل (${fmtNum(rowCount)}) أمر تشغيل ووردية عبر (${columnCount}) مؤشر صناعي لقياس الهالك، كفاءة الأنوال/الماكينات، وتكلفة التشغيل.`
+        : `Analyzed (${fmtNum(rowCount)}) production runs across (${columnCount}) manufacturing metrics for scrap, loom efficiency, and cost.`,
+      severity: 'positive',
+    })
+
+    // تحليل الهالك والفرز الثاني
+    if (totalScrap > 0) {
+      insights.push({
+        title: isAr
+          ? `تنبيه الهالك والفرز الثاني: نسبة العوادم ${scrapRatePct}% (${fmtNum(totalScrap, 0)} وحدة/كجم)`
+          : `Scrap & Waste Alert: ${scrapRatePct}% Defect Rate (${fmtNum(totalScrap, 0)} units)`,
+        description: isAr
+          ? `بلغ إجمالي الفاقد والعوادم ${fmtNum(totalScrap, 0)} من إجمالي التشغيل${
+              scrapFinancialLoss > 0 ? `، وهو ما يمثل خسارة مباشرة في الخامات والتشغيل بقيمة ${fmtNum(scrapFinancialLoss, 0)}` : ''
+            }. التوصية: مراجعة شدّ خيوط السداء واللحمة ومعايرة الحساسات في الماكينات ذات النسبة الأعلى للفرز الثاني.`
+          : `Total scrap reached ${fmtNum(totalScrap, 0)}${
+              scrapFinancialLoss > 0 ? ` (direct material & conversion loss of ${fmtNum(scrapFinancialLoss, 0)})` : ''
+            }. Recommendation: Inspect warp/weft tension and calibrate high-defect looms.`,
+        severity: Number(scrapRatePct) > 4.0 ? 'danger' : 'warning',
+      })
+    }
+
+    // تحليل تكلفة التشغيل الفعلية مقابل المعيارية
+    if (totalStdCost > 0 && costVariance > 0) {
+      insights.push({
+        title: isAr
+          ? `انحراف تكلفة التصنيع: زيادة +${costVarPct}% عن التكلفة المعيارية`
+          : `Manufacturing Cost Variance: +${costVarPct}% Above Standard`,
+        description: isAr
+          ? `سجلت التكلفة الفعلية للإنتاج ${fmtNum(totalActCost, 0)} مقابل تكلفة معيارية مخططة ${fmtNum(totalStdCost, 0)}، بفارق تجاوز قدره ${fmtNum(costVariance, 0)}. التوصية: تدقيق معدلات استهلاك الغزل لكل تشغيلة وتقليل الفاقد في مراحل التحضير والصباغة.`
+          : `Actual manufacturing cost hit ${fmtNum(totalActCost, 0)} vs ${fmtNum(totalStdCost, 0)} standard cost (+${fmtNum(costVariance, 0)} variance). Recommendation: Audit yarn consumption per batch and reduce preparation waste.`,
+        severity: 'danger',
+      })
+    }
+
+    // تحليل الماكينات / الأنوال (Machines / Looms)
+    if (byMachine.size > 0) {
+      const sortedMachines = Array.from(byMachine.entries()).sort((a, b) => b[1].produced - a[1].produced)
+      const topM = sortedMachines[0]!
+      const lowM = sortedMachines[sortedMachines.length - 1]!
+      const topMShare = Math.round((topM[1].produced / Math.max(totalProduced, 1)) * 100)
+
+      // اكتشاف الماكينة صاحبة أعلى نسبة هالك
+      const worstScrapMachine = [...sortedMachines].sort((a, b) => {
+        const rateB = b[1].scrap / Math.max(b[1].produced + b[1].scrap, 1)
+        const rateA = a[1].scrap / Math.max(a[1].produced + a[1].scrap, 1)
+        return rateB - rateA
+      })[0]!
+      const worstMachineRate = (
+        (worstScrapMachine[1].scrap / Math.max(worstScrapMachine[1].produced + worstScrapMachine[1].scrap, 1)) *
+        100
+      ).toFixed(1)
+
+      widgets.push({
+        id: 'mfg-machine-trend',
+        chartType: 'trend_line',
+        title: isAr ? 'الإنتاج الفعلي مقابل المستهدف حسب الماكينة / النول' : 'Actual vs Target Output by Machine/Loom',
+        subtitle: isAr ? 'مقارنة الإنتاج الفعلي (الخط الأزرق) بالكمية المستهدفة (الخط المتقطع)' : 'Actual production vs planned target per machine',
+        points: sortedMachines.slice(0, 8).map(([label, st]) => ({
+          label,
+          actual: Math.round(st.produced),
+          benchmark: Math.round(st.target),
+        })),
+        changePct: `${byMachine.size} ${isAr ? 'ماكينات' : 'machines'}`,
+        isNegative: false,
+      })
+
+      widgets.push({
+        id: 'mfg-machine-donut',
+        chartType: 'donut_share',
+        title: isAr ? 'حصة الإنتاج حسب الماكينة / الخط' : 'Production Share by Machine/Line',
+        subtitle: isAr
+          ? `تنتج (${topM[0]}) نسبة ${topMShare}% (${fmtNum(topM[1].produced, 0)}) من إجمالي الإنتاج`
+          : `(${topM[0]}) generates ${topMShare}% (${fmtNum(topM[1].produced, 0)}) of total output`,
+        primaryLabel: topM[0],
+        primaryCount: Math.round(topM[1].produced),
+        secondaryCount: Math.max(0, Math.round(totalProduced - topM[1].produced)),
+        percentage: topMShare,
+      })
+
+      if (sortedMachines.length >= 2) {
+        const diffPct = lowM[1].produced > 0 ? Math.round(((topM[1].produced - lowM[1].produced) / lowM[1].produced) * 100) : 100
+        widgets.push({
+          id: 'mfg-machine-comp',
+          chartType: 'comparison_bar',
+          title: isAr
+            ? `مقارنة إنتاجية الماكينات: ${topM[0]} مقابل ${lowM[0]}`
+            : `Machine Output Gap: ${topM[0]} vs ${lowM[0]}`,
+          subtitle: isAr ? 'الفارق في كمية الإنتاج التام بين أعلى وأقل ماكينة' : 'Net output gap between top and bottom machine',
+          items: [
+            { label: topM[0], value: Math.round(topM[1].produced) },
+            { label: lowM[0], value: Math.round(lowM[1].produced) },
+          ],
+          changePct: `+${diffPct}%`,
+          isNegative: false,
+        })
+      }
+
+      insights.push({
+        title: isAr
+          ? `أداء الماكينات: (${worstScrapMachine[0]}) تسجل أعلى نسبة هالك (${worstMachineRate}%)`
+          : `Machine Audit: (${worstScrapMachine[0]}) Highest Scrap Rate (${worstMachineRate}%)`,
+        description: isAr
+          ? `سجلت '${worstScrapMachine[0]}' أعلى معدل عوادم وفرز ثاني بنسبة ${worstMachineRate}% (${fmtNum(worstScrapMachine[1].scrap, 0)} وحدة/كجم)، بينما تتصدر '${topM[0]}' حجم الإنتاج الفعلي بواقع ${fmtNum(topM[1].produced, 0)}. التوصية: إيقاف وقائي لمعايرة '${worstScrapMachine[0]}' وفحص قطع الغيار المستهلكة.`
+          : `'${worstScrapMachine[0]}' recorded the highest scrap rate at ${worstMachineRate}% (${fmtNum(worstScrapMachine[1].scrap, 0)} units), while '${topM[0]}' led output at ${fmtNum(topM[1].produced, 0)}. Recommendation: Schedule preventive calibration for '${worstScrapMachine[0]}'.`,
+        severity: Number(worstMachineRate) > 5 ? 'danger' : 'warning',
+      })
+    }
+
+    // تحليل الورديات (Shifts)
+    if (byShift.size > 0) {
+      const sortedShifts = Array.from(byShift.entries()).sort((a, b) => b[1].produced - a[1].produced)
+      const topShift = sortedShifts[0]!
+      const lowShift = sortedShifts[sortedShifts.length - 1]!
+
+      const worstScrapShift = [...sortedShifts].sort((a, b) => {
+        const rateB = b[1].scrap / Math.max(b[1].produced + b[1].scrap, 1)
+        const rateA = a[1].scrap / Math.max(a[1].produced + a[1].scrap, 1)
+        return rateB - rateA
+      })[0]!
+      const worstShiftRate = (
+        (worstScrapShift[1].scrap / Math.max(worstScrapShift[1].produced + worstScrapShift[1].scrap, 1)) *
+        100
+      ).toFixed(1)
+
+      if (sortedShifts.length >= 2) {
+        const diffPct = lowShift[1].produced > 0 ? Math.round(((topShift[1].produced - lowShift[1].produced) / lowShift[1].produced) * 100) : 100
+        widgets.push({
+          id: 'mfg-shift-comp',
+          chartType: 'comparison_bar',
+          title: isAr
+            ? `مقارنة أداء الورديات: ${topShift[0]} مقابل ${lowShift[0]}`
+            : `Shift Performance: ${topShift[0]} vs ${lowShift[0]}`,
+          subtitle: isAr ? 'مقارنة كمية الإنتاج التام بين الوردية الأعلى والوردية الأقل' : 'Net output comparison across production shifts',
+          items: [
+            { label: topShift[0], value: Math.round(topShift[1].produced) },
+            { label: lowShift[0], value: Math.round(lowShift[1].produced) },
+          ],
+          changePct: `+${diffPct}%`,
+          isNegative: false,
+        })
+
+        insights.push({
+          title: isAr
+            ? `تحليل الورديات: ارتفاع الهالك في (${worstScrapShift[0]}) بنسبة ${worstShiftRate}%`
+            : `Shift Analysis: Elevated Scrap in (${worstScrapShift[0]}) at ${worstShiftRate}%`,
+          description: isAr
+            ? `تتفوق '${topShift[0]}' في حجم الإنتاج بإجمالي ${fmtNum(topShift[1].produced, 0)}، بينما سجلت '${worstScrapShift[0]}' أعلى نسبة هالك وفرز ثاني بواقع ${worstShiftRate}%. التوصية: تعزيز الإشراف الفني وضبط جودة الاستلام والتسليم بين الورديات.`
+            : `'${topShift[0]}' led output at ${fmtNum(topShift[1].produced, 0)}, whereas '${worstScrapShift[0]}' had the highest scrap rate (${worstShiftRate}%). Recommendation: Strengthen shift handover QA inspections.`,
+          severity: 'warning',
+        })
+      }
+    }
+
+    // تحليل أصناف الأقمشة / الغزل (Fabrics / Yarns)
+    if (byFabric.size > 0) {
+      const sortedFabrics = Array.from(byFabric.entries()).sort((a, b) => b[1].produced - a[1].produced)
+      const topF = sortedFabrics[0]!
+      const topFShare = Math.round((topF[1].produced / Math.max(totalProduced, 1)) * 100)
+
+      widgets.push({
+        id: 'mfg-fabric-donut',
+        chartType: 'donut_share',
+        title: isAr ? 'توزيع الإنتاج حسب الصنف / نمرة الغزل' : 'Output Share by Fabric / Yarn Type',
+        subtitle: isAr
+          ? `يمثل صنف (${topF[0]}) نسبة ${topFShare}% (${fmtNum(topF[1].produced, 0)}) من الإنتاج`
+          : `(${topF[0]}) accounts for ${topFShare}% (${fmtNum(topF[1].produced, 0)}) of output`,
+        primaryLabel: topF[0],
+        primaryCount: Math.round(topF[1].produced),
+        secondaryCount: Math.max(0, Math.round(totalProduced - topF[1].produced)),
+        percentage: topFShare,
+      })
+    }
+
+    // ملخص المؤشرات الصناعية الشاملة
+    const mfgSummaryBars: Array<{ label: string; value: number; pct: number; isNegative: boolean }> = [
+      { label: isAr ? 'الإنتاج التام (فرز أول)' : 'Net First-Grade Output', value: Math.round(totalProduced), pct: 100, isNegative: false },
+    ]
+    if (totalTarget > 0) {
+      mfgSummaryBars.push({
+        label: isAr ? 'الإنتاج المستهدف المخطط' : 'Planned Target Output',
+        value: Math.round(totalTarget),
+        pct: Math.min(100, Math.round((totalTarget / Math.max(totalProduced, totalTarget, 1)) * 100)),
+        isNegative: false,
+      })
+    }
+    if (totalScrap > 0) {
+      mfgSummaryBars.push({
+        label: isAr ? 'إجمالي الهالك والفرز الثاني' : 'Total Scrap & B-Grade',
+        value: Math.round(totalScrap),
+        pct: Math.min(100, Math.max(10, Math.round((totalScrap / Math.max(totalProduced, 1)) * 100))),
+        isNegative: true,
+      })
+    }
+
+    widgets.push({
+      id: 'mfg-summary-bars',
+      chartType: 'metric_distribution',
+      title: isAr ? 'ملخص كفاءة الإنتاج والهالك بالمصنع' : 'Factory Production & Scrap Summary',
+      subtitle: isAr ? 'مقارنة الإنتاج التام بالمستهدف وحجم العوادم' : 'Comparison of first-grade output, target, and scrap volume',
+      metrics: mfgSummaryBars,
+    })
+
+    // قراءة تنفيذية منظمة (1/4 إلى 4/4) في مقدمة التقرير
+    const topMachineEntry = Array.from(byMachine.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
+    const lowMachineEntry = Array.from(byMachine.entries()).sort((a, b) => a[1].produced - b[1].produced)[0]
+    const topShiftEntry = Array.from(byShift.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
+    const lowShiftEntry = Array.from(byShift.entries()).sort((a, b) => a[1].produced - b[1].produced)[0]
+
+    const mfgCards: Array<{ title: string; description: string; severity?: 'danger' | 'warning' | 'positive' }> = [
+      {
+        title: isAr
+          ? 'قراءة لوحة التحكم (1/4) — الموقف الإنتاجي العام'
+          : 'Dashboard Readout (1/4) — Overall Production Status',
+        description: isAr
+          ? `بلغ إجمالي الإنتاج التام (الفرز الأول) ${fmtNum(totalProduced, 0)} بنسبة تحقيق للمستهدف قدرها ${efficiencyPct}% عبر ${fmtNum(rowCount)} أمر تشغيل.`
+          : `Total first-grade output reached ${fmtNum(totalProduced, 0)} (${efficiencyPct}% of planned target) across ${fmtNum(rowCount)} production runs.`,
+        severity: Number(efficiencyPct) >= 85 ? 'positive' : 'warning',
+      },
+      {
+        title: isAr
+          ? 'قراءة لوحة التحكم (2/4) — مؤشر الهالك والفرز الثاني'
+          : 'Dashboard Readout (2/4) — Scrap & B-Grade Indicator',
+        description: isAr
+          ? `سجل المصنع إجمالي هالك وعوادم بمقدار ${fmtNum(totalScrap, 0)} بنسبة ${scrapRatePct}% من إجمالي التشغيل${
+              scrapFinancialLoss > 0 ? ` (بتكلفة فاقد تقديرية ${fmtNum(scrapFinancialLoss, 0)})` : ''
+            }.`
+          : `Total factory scrap recorded ${fmtNum(totalScrap, 0)} (${scrapRatePct}% of total production)${
+              scrapFinancialLoss > 0 ? ` representing an estimated loss of ${fmtNum(scrapFinancialLoss, 0)}` : ''
+            }.`,
+        severity: Number(scrapRatePct) > 4.0 ? 'danger' : 'positive',
+      },
+    ]
+
+    if (topMachineEntry && lowMachineEntry) {
+      mfgCards.push({
+        title: isAr
+          ? 'قراءة لوحة التحكم (3/4) — مقارنة أداء الماكينات / الأنوال'
+          : 'Dashboard Readout (3/4) — Machine / Loom Performance',
+        description: isAr
+          ? `تتصدر '${topMachineEntry[0]}' إنتاجية المصنع بواقع ${fmtNum(topMachineEntry[1].produced, 0)}، تليها باقي الماكينات وصولاً إلى '${lowMachineEntry[0]}' بإنتاج ${fmtNum(lowMachineEntry[1].produced, 0)}.`
+          : `'${topMachineEntry[0]}' leads factory output at ${fmtNum(topMachineEntry[1].produced, 0)}, down to '${lowMachineEntry[0]}' at ${fmtNum(lowMachineEntry[1].produced, 0)}.`,
+        severity: 'positive',
+      })
+    }
+
+    if (topShiftEntry && lowShiftEntry) {
+      mfgCards.push({
+        title: isAr
+          ? 'قراءة لوحة التحكم (4/4) — مقارنة إنتاجية الورديات'
+          : 'Dashboard Readout (4/4) — Shift Productivity Comparison',
+        description: isAr
+          ? `حققت '${topShiftEntry[0]}' أعلى إنتاجية بإجمالي ${fmtNum(topShiftEntry[1].produced, 0)}، مقارنة بـ ${fmtNum(lowShiftEntry[1].produced, 0)} في '${lowShiftEntry[0]}'.`
+          : `'${topShiftEntry[0]}' achieved the highest output at ${fmtNum(topShiftEntry[1].produced, 0)}, compared to ${fmtNum(lowShiftEntry[1].produced, 0)} in '${lowShiftEntry[0]}'.`,
+        severity: 'positive',
+      })
+    }
+
+    insights.unshift(...mfgCards)
+
+    return {
+      rowCount,
+      columnCount,
+      columnNames,
+      sampleRows,
+      kpis: kpis.slice(0, 4),
+      widgets,
+      insights: sanitizeInsights(insights),
+    }
+  }
+
+  // =========================================================================
+  // 2. وضع تحليل محفظة مشاريع المقاولات والإنشاءات (Construction Portfolio)
   // =========================================================================
   const budgetCol = findColumn(columnNames, [/^budget$|planned_cost|plannedcost|ميزانية|الميزانية|التكلفة_المخططة/i])
   const actualCostCol = findColumn(columnNames, [/^actualcost$|actual_cost|التكلفة_الفعلية|تكلفة_فعلية/i])
@@ -425,7 +857,6 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
 
-   // قراءة تنفيذية منظمة: كل مؤشر في بطاقة مستقلة واضحة في بداية التقرير
     const topTypeEntry = Array.from(byType.entries()).sort((a, b) => b[1].actual - a[1].actual)[0]
     const lowTypeEntry = Array.from(byType.entries()).sort((a, b) => a[1].actual - b[1].actual)[0]
     const topContEntry = Array.from(byContractor.entries()).sort((a, b) => b[1].actual - a[1].actual)[0]
@@ -490,7 +921,7 @@ export async function analyzeSpreadsheetClientSide(
   }
 
   // =========================================================================
-  // 2. وضع تحليل المبيعات والتجارة والتجزئة (Sales / Retail / FMCG)
+  // 3. وضع تحليل المبيعات والتجارة والتجزئة والبيانات العامة
   // =========================================================================
   const volCol = findColumn(columnNames, [/sales_volume|volume|qty|quantity|units|كمية|الكمية|مبيعات_الكمية/i])
   const priceCol = findColumn(columnNames, [/^price$|unit_price|selling_price|سعر|السعر/i])
@@ -667,7 +1098,6 @@ export async function analyzeSpreadsheetClientSide(
       })
     }
   } else {
-    // 3. وضع البيانات الإدارية / HR / العامة
     kpis.push({
       title: isAr ? 'إجمالي السجلات المحللة' : 'Total Analyzed Records',
       value: fmtNum(rowCount),
@@ -997,27 +1427,17 @@ export async function analyzeSpreadsheetClientSide(
     }
   }
 
-  // إضافة قراءة نصية شاملة لكل مؤشرات ورسوم الداشبورد في أعلى التقرير لأي نوع ملف
   if (kpis.length > 0) {
-    const kpiSummaryLines = kpis
-      .map((k) => `• ${k.title}: ${k.value} (${k.change})`)
-      .join('\n')
-
-    const chartSummaryLines = widgets
-      .filter((w) => w.chartType === 'donut_share' || w.chartType === 'comparison_bar')
-      .slice(0, 3)
-      .map((w) => `• ${w.title}: ${w.subtitle}`)
-      .join('\n')
-
-    insights.unshift({
+    const kpiCards = kpis.map((k, idx) => ({
       title: isAr
-        ? 'الملخص التنفيذي للوحة التحكم: قراءة شاملة للمؤشرات والرسوم البيانية'
-        : 'Executive Dashboard Summary: Complete Readout of KPIs & Charts',
+        ? `قراءة لوحة التحكم (${idx + 1}/${kpis.length}) — ${k.title}`
+        : `Dashboard KPI (${idx + 1}/${kpis.length}) — ${k.title}`,
       description: isAr
-        ? `يُلخّص هذا القسم أهم الأرقام والمقارنات المعروضة في لوحة التحكم بلغة تنفيذية مباشرة:\n${kpiSummaryLines}${chartSummaryLines ? `\n${chartSummaryLines}` : ''}`
-        : `Plain-language executive readout of all dashboard KPIs and visual comparisons:\n${kpiSummaryLines}${chartSummaryLines ? `\n${chartSummaryLines}` : ''}`,
-      severity: 'positive',
-    })
+        ? `سجل مؤشر '${k.title}' في لوحة التحكم قيمة إجمالية قدرها ${k.value} (${k.change}).`
+        : `'${k.title}' recorded a dashboard value of ${k.value} (${k.change}).`,
+      severity: (k.isNegative ? 'danger' : 'positive') as 'danger' | 'positive',
+    }))
+    insights.unshift(...kpiCards)
   }
 
   return {
