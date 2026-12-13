@@ -1,23 +1,41 @@
 import { NextResponse } from 'next/server'
 
 /**
- * ضغط ذكي لبيانات مساحة العمل حتى لا تتجاوز حد التوكنز (TPM) على Groq
- * مع الحفاظ على أسماء الأعمدة، المؤشرات (KPIs)، التوصيات، وعينة مركزة من البيانات.
+ * ضغط ذكي لبيانات مساحة العمل مع إعطاء الأولوية للملف الذي يسأل عنه المستخدم
+ * وتضمين قائمة جميع الملفات في المساحة دون تجاوز حد التوكنز (TPM) على Groq.
  */
-function buildCompactContext(workspaceContext: any): string {
+function buildCompactContext(workspaceContext: any, userMessage: string = ''): string {
   if (!workspaceContext || typeof workspaceContext !== 'object') return '{}'
+
+  const msgLower = userMessage.toLowerCase()
+  const keywords = msgLower
+    .replace(/[^\w\u0600-\u06FF\s]/g, ' ')
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        !['ملف', 'بيانات', 'تحليل', 'ماذا', 'حدث', 'file', 'data', 'what', 'about'].includes(w)
+    )
+
+  const isFileMentioned = (fileObj: any): boolean => {
+    if (keywords.length === 0) return false
+    const searchable = `${fileObj?.name || ''} ${fileObj?.fileName || ''} ${fileObj?.title || ''}`.toLowerCase()
+    return keywords.some((kw) => searchable.includes(kw))
+  }
 
   const compact: Record<string, any> = {
     workspaceName: workspaceContext.workspaceName || workspaceContext.name || 'Workspace',
-    totalFiles: workspaceContext.totalFiles || (Array.isArray(workspaceContext.files) ? workspaceContext.files.length : 0),
+    totalFiles:
+      workspaceContext.totalFiles ||
+      (Array.isArray(workspaceContext.files) ? workspaceContext.files.length : 0),
     totalRows: workspaceContext.totalRows || 0,
   }
 
-  // إذا كان هناك ملف نشط محدد حالياً نعطيه الأولوية
+  // 1. الملف النشط حالياً في لوحة التحكم
   if (workspaceContext.activeFile) {
     const af = workspaceContext.activeFile
     compact.activeFile = {
-      name: af.name || af.fileName,
+      name: af.name || af.fileName || af.title,
       rowCount: af.rowCount,
       columns: Array.isArray(af.columns) ? af.columns.slice(0, 20) : af.columnNames?.slice(0, 20),
       kpis: af.kpis,
@@ -28,24 +46,36 @@ function buildCompactContext(workspaceContext: any): string {
     }
   }
 
-  // تلخيص باقي الملفات في المساحة (بحد أقصى 8 ملفات وبدون إرسال عشرات الصفوف لكل ملف)
+  // 2. ترتيب جميع الملفات بحيث يكون الملف المذكور في سؤال المستخدم هو الأول دائماً
   if (Array.isArray(workspaceContext.files)) {
-    compact.files = workspaceContext.files.slice(0, 8).map((f: any, idx: number) => ({
-      name: f.name || f.fileName,
-      rowCount: f.rowCount,
-      columns: Array.isArray(f.columns) ? f.columns.slice(0, 15) : f.columnNames?.slice(0, 15),
-      kpis: f.kpis,
-      topInsights: Array.isArray(f.insights)
-        ? f.insights.slice(0, 3).map((i: any) => i.title || i)
-        : undefined,
-      // إرسال 3 صفوف فقط لأحدث 3 ملفات لتوفير التوكنز
-      sampleRows:
-        idx < 3 && Array.isArray(f.actualDataRows || f.sampleRows)
-          ? (f.actualDataRows || f.sampleRows).slice(0, 3)
+    const sortedFiles = [...workspaceContext.files].sort((a, b) => {
+      const aMatch = isFileMentioned(a) ? 1 : 0
+      const bMatch = isFileMentioned(b) ? 1 : 0
+      return bMatch - aMatch
+    })
+
+    compact.allFilesSummary = sortedFiles.map((f: any, idx: number) => {
+      const matched = isFileMentioned(f)
+      const isDetailed = matched || idx < 2
+      return {
+        name: f.name || f.fileName || f.title,
+        rowCount: f.rowCount,
+        columns: isDetailed
+          ? Array.isArray(f.columns)
+            ? f.columns.slice(0, 18)
+            : f.columnNames?.slice(0, 18)
           : undefined,
-    }))
+        kpis: f.kpis,
+        topInsights: Array.isArray(f.insights)
+          ? f.insights.slice(0, isDetailed ? 4 : 2).map((i: any) => i.title || i)
+          : undefined,
+        sampleRows:
+          isDetailed && Array.isArray(f.actualDataRows || f.sampleRows)
+            ? (f.actualDataRows || f.sampleRows).slice(0, matched ? 5 : 3)
+            : undefined,
+      }
+    })
   } else {
-    // في حال كانت بنية workspaceContext مختلفة، ننسخ الحقول الأساسية ونقص المصفوفات الطويلة
     for (const [key, val] of Object.entries(workspaceContext)) {
       if (key === 'activeFile' || key === 'files') continue
       if (Array.isArray(val)) {
@@ -56,10 +86,9 @@ function buildCompactContext(workspaceContext: any): string {
     }
   }
 
-  // ضمان صارم ألا يتعدى النص 9,500 حرف (~2,800 توكن) مهما كبر حجم الملفات
   const serialized = JSON.stringify(compact)
-  if (serialized.length <= 9500) return serialized
-  return serialized.slice(0, 9500) + '... [truncated for token limit]'
+  if (serialized.length <= 10500) return serialized
+  return serialized.slice(0, 10500) + '... [truncated for token limit]'
 }
 
 export async function POST(req: Request) {
@@ -98,10 +127,9 @@ export async function POST(req: Request) {
           )
       }
     } catch {
-      // تجاهل خطأ جلب قائمة الموديلات واستخدم القائمة الافتراضية
+      // تجاهل
     }
 
-    // ترتيب الموديلات الأعلى في حد التوكنز (TPM) والأكثر استقراراً وسرعة على Groq
     const preferredOrder = [
       'llama-3.3-70b-versatile',
       'llama-3.1-8b-instant',
@@ -121,13 +149,13 @@ export async function POST(req: Request) {
         ? prioritizedModels.slice(0, 4)
         : ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']
 
-    const compactContextStr = buildCompactContext(workspaceContext)
+    const compactContextStr = buildCompactContext(workspaceContext, message)
 
     const systemPrompt = `أنت مستشار ذكاء اصطناعي ومحلل بيانات خبير مستقل (بمستوى ChatGPT / Claude).
-لديك في السياق أدناه ملخص البيانات الفعلية (أسماء الأعمدة، المؤشرات، والعينات الحقيقية) المستخرجة من ملفات المستخدم.
+لديك في السياق أدناه ملخص البيانات الفعلية (أسماء الملفات، الأعمدة، المؤشرات، والعينات الحقيقية) المستخرجة من ملفات المستخدم.
 
 مهمتك وطريقة ردك:
-1. **اقرأ الجدول والأرقام الحقيقية مباشرة:** عند سؤالك عن أي ملف، انظر إلى أسماء الأعمدة والمؤشرات والصفوف الفعلية، واستنتج منها أنماطاً، علاقات، فروقاً، نقاط قوة وضعف، وتفسيرات منطقية للأرقام الموجودة أمامك.
+1. **اقرأ الجدول والأرقام الحقيقية مباشرة:** عند سؤالك عن أي ملف، ابحث عنه في (activeFile) أو (allFilesSummary)، وانظر إلى أسماء الأعمدة والمؤشرات والصفوف الفعلية، واستنتج منها أنماطاً، علاقات، فروقاً، نقاط قوة وضعف، وتفسيرات منطقية للأرقام الموجودة أمامك.
 2. **تصرّف كخبير مستقل:** لا تشرح للمستخدم كيفية استخدام أزرار الموقع أو القوائم (لا تقل "اذهب لصفحة كذا" أو "ارفع الملف")، ولا تكرر نصوص التقارير التلقائية الجامدة. أجب مباشرة في صميم البيانات والموضوع كمحلل محترف.
 3. **التنسيق:** لا تستخدم جداول Markdown عريضة (Tables). استخدم فقرات قصيرة ونقاطاً مرقمة واضحة باللغة العربية، واجعل الإجابة مركزة ومكتملة (150 - 250 كلمة).
 
