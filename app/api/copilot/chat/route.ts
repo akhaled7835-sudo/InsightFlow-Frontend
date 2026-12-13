@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
 
 /**
- * ضغط ذكي لبيانات مساحة العمل مع إعطاء الأولوية للملف الذي يسأل عنه المستخدم
- * وتضمين قائمة جميع الملفات في المساحة دون تجاوز حد التوكنز (TPM) على Groq.
+ * استخراج ذكي وشامل لجميع الملفات/المشاريع داخل workspaceContext مهما كان اسم المصفوفة أو الحقول
+ * مع تقديم الملف الذي يسأل عنه المستخدم وإدراج ملخص جميع الملفات دون تجاوز حد التوكنز.
  */
 function buildCompactContext(workspaceContext: any, userMessage: string = ''): string {
   if (!workspaceContext || typeof workspaceContext !== 'object') return '{}'
@@ -14,81 +14,61 @@ function buildCompactContext(workspaceContext: any, userMessage: string = ''): s
     .filter(
       (w) =>
         w.length >= 3 &&
-        !['ملف', 'بيانات', 'تحليل', 'ماذا', 'حدث', 'file', 'data', 'what', 'about'].includes(w)
+        !['ملف', 'بيانات', 'تحليل', 'ماذا', 'حدث', 'file', 'data', 'what', 'about', 'sales'].includes(w)
     )
 
-  const isFileMentioned = (fileObj: any): boolean => {
+  const getLabel = (obj: any): string => {
+    if (!obj || typeof obj !== 'object') return ''
+    return String(
+      obj.projectName || obj.title || obj.name || obj.fileName || obj.datasetName || obj.label || ''
+    )
+  }
+
+  const isMentioned = (obj: any): boolean => {
     if (keywords.length === 0) return false
-    const searchable = `${fileObj?.name || ''} ${fileObj?.fileName || ''} ${fileObj?.title || ''}`.toLowerCase()
-    return keywords.some((kw) => searchable.includes(kw))
+    const str = JSON.stringify(obj).slice(0, 400).toLowerCase()
+    return keywords.some((kw) => str.includes(kw))
   }
 
-  const compact: Record<string, any> = {
-    workspaceName: workspaceContext.workspaceName || workspaceContext.name || 'Workspace',
-    totalFiles:
-      workspaceContext.totalFiles ||
-      (Array.isArray(workspaceContext.files) ? workspaceContext.files.length : 0),
-    totalRows: workspaceContext.totalRows || 0,
-  }
+  const formatItem = (item: any, detailed: boolean) => {
+    if (!item || typeof item !== 'object') return item
+    const cols = item.columns || item.columnNames || item.headers
+    const rows = item.actualDataRows || item.sampleRows || item.rows || item.previewRows
+    const ins = item.insights || item.recommendations
 
-  // 1. الملف النشط حالياً في لوحة التحكم
-  if (workspaceContext.activeFile) {
-    const af = workspaceContext.activeFile
-    compact.activeFile = {
-      name: af.name || af.fileName || af.title,
-      rowCount: af.rowCount,
-      columns: Array.isArray(af.columns) ? af.columns.slice(0, 20) : af.columnNames?.slice(0, 20),
-      kpis: af.kpis,
-      insights: Array.isArray(af.insights) ? af.insights.slice(0, 5) : undefined,
-      sampleRows: Array.isArray(af.actualDataRows || af.sampleRows)
-        ? (af.actualDataRows || af.sampleRows).slice(0, 5)
+    return {
+      title: getLabel(item) || undefined,
+      fileName: item.fileName || item.name || undefined,
+      rowCount: item.rowCount || item.totalRows || undefined,
+      columns: detailed && Array.isArray(cols) ? cols.slice(0, 20) : undefined,
+      kpis: item.kpis || item.metrics || undefined,
+      insights: Array.isArray(ins)
+        ? ins.slice(0, detailed ? 4 : 2).map((i: any) => (typeof i === 'string' ? i : i.title || i))
         : undefined,
+      sampleRows: detailed && Array.isArray(rows) ? rows.slice(0, 4) : undefined,
     }
   }
 
-  // 2. ترتيب جميع الملفات بحيث يكون الملف المذكور في سؤال المستخدم هو الأول دائماً
-  if (Array.isArray(workspaceContext.files)) {
-    const sortedFiles = [...workspaceContext.files].sort((a, b) => {
-      const aMatch = isFileMentioned(a) ? 1 : 0
-      const bMatch = isFileMentioned(b) ? 1 : 0
-      return bMatch - aMatch
-    })
+  const compact: Record<string, any> = {}
 
-    compact.allFilesSummary = sortedFiles.map((f: any, idx: number) => {
-      const matched = isFileMentioned(f)
-      const isDetailed = matched || idx < 2
-      return {
-        name: f.name || f.fileName || f.title,
-        rowCount: f.rowCount,
-        columns: isDetailed
-          ? Array.isArray(f.columns)
-            ? f.columns.slice(0, 18)
-            : f.columnNames?.slice(0, 18)
-          : undefined,
-        kpis: f.kpis,
-        topInsights: Array.isArray(f.insights)
-          ? f.insights.slice(0, isDetailed ? 4 : 2).map((i: any) => i.title || i)
-          : undefined,
-        sampleRows:
-          isDetailed && Array.isArray(f.actualDataRows || f.sampleRows)
-            ? (f.actualDataRows || f.sampleRows).slice(0, matched ? 5 : 3)
-            : undefined,
-      }
-    })
-  } else {
-    for (const [key, val] of Object.entries(workspaceContext)) {
-      if (key === 'activeFile' || key === 'files') continue
-      if (Array.isArray(val)) {
-        compact[key] = val.slice(0, 5)
-      } else {
-        compact[key] = val
-      }
+  for (const [key, val] of Object.entries(workspaceContext)) {
+    if (Array.isArray(val)) {
+      // ترتيب عناصر المصفوفة بحيث يكون العنصر المطابق لسؤال المستخدم أولاً
+      const sorted = [...val].sort((a, b) => (isMentioned(b) ? 1 : 0) - (isMentioned(a) ? 1 : 0))
+      compact[key] = sorted.map((item, idx) => {
+        const matched = isMentioned(item)
+        return formatItem(item, matched || idx < 2)
+      })
+    } else if (val && typeof val === 'object') {
+      compact[key] = formatItem(val, true)
+    } else {
+      compact[key] = val
     }
   }
 
   const serialized = JSON.stringify(compact)
-  if (serialized.length <= 10500) return serialized
-  return serialized.slice(0, 10500) + '... [truncated for token limit]'
+  if (serialized.length <= 11500) return serialized
+  return serialized.slice(0, 11500) + '... [truncated]'
 }
 
 export async function POST(req: Request) {
@@ -152,10 +132,10 @@ export async function POST(req: Request) {
     const compactContextStr = buildCompactContext(workspaceContext, message)
 
     const systemPrompt = `أنت مستشار ذكاء اصطناعي ومحلل بيانات خبير مستقل (بمستوى ChatGPT / Claude).
-لديك في السياق أدناه ملخص البيانات الفعلية (أسماء الملفات، الأعمدة، المؤشرات، والعينات الحقيقية) المستخرجة من ملفات المستخدم.
+لديك في السياق أدناه ملخص البيانات الفعلية (أسماء المشاريع والملفات، الأعمدة، المؤشرات، والعينات الحقيقية) المستخرجة من مساحة عمل المستخدم.
 
 مهمتك وطريقة ردك:
-1. **اقرأ الجدول والأرقام الحقيقية مباشرة:** عند سؤالك عن أي ملف، ابحث عنه في (activeFile) أو (allFilesSummary)، وانظر إلى أسماء الأعمدة والمؤشرات والصفوف الفعلية، واستنتج منها أنماطاً، علاقات، فروقاً، نقاط قوة وضعف، وتفسيرات منطقية للأرقام الموجودة أمامك.
+1. **اقرأ الجدول والأرقام الحقيقية مباشرة:** عند سؤالك عن أي ملف أو مشروع، ابحث عنه في السياق أدناه (سواء في عنوان المشروع title أو اسم الملف fileName)، وانظر إلى أسماء الأعمدة والمؤشرات (kpis) والتوصيات والصفوف الفعلية، واستنتج منها أنماطاً، علاقات، فروقاً، نقاط قوة وضعف، وتفسيرات منطقية للأرقام الموجودة أمامك.
 2. **تصرّف كخبير مستقل:** لا تشرح للمستخدم كيفية استخدام أزرار الموقع أو القوائم (لا تقل "اذهب لصفحة كذا" أو "ارفع الملف")، ولا تكرر نصوص التقارير التلقائية الجامدة. أجب مباشرة في صميم البيانات والموضوع كمحلل محترف.
 3. **التنسيق:** لا تستخدم جداول Markdown عريضة (Tables). استخدم فقرات قصيرة ونقاطاً مرقمة واضحة باللغة العربية، واجعل الإجابة مركزة ومكتملة (150 - 250 كلمة).
 
