@@ -458,21 +458,30 @@ function ReportsContent() {
           return
         }
 
-        const rawProjects = await apiRequest<any[]>(
+        const rawProjects = await apiRequest<any>(
           `/api/workspaces/${targetWsId}/projects`
         ).catch(() => [])
 
-        const projList: Array<{ id: string; name: string }> = Array.isArray(rawProjects)
+        const projArray = Array.isArray(rawProjects)
           ? rawProjects
-              .map((p: any) => {
-                const pid = p.id || p.projectId
-                if (!pid) return null
-                const pname =
-                  p.name || p.title || p.projectName || p.Name || p.Title || 'Untitled Project'
-                return { id: pid, name: pname }
-              })
+          : Array.isArray(rawProjects?.items)
+            ? rawProjects.items
+            : Array.isArray(rawProjects?.projects)
+              ? rawProjects.projects
+              : Array.isArray(rawProjects?.data)
+                ? rawProjects.data
+                : []
+
+        const projList: Array<{ id: string; name: string }> = projArray
+          .map((p: any) => {
+            const pid = p.id || p.projectId
+            if (!pid) return null
+            const pname =
+              p.name || p.title || p.projectName || p.Name || p.Title || 'Untitled Project'
+            return { id: pid, name: pname }
+          })
               .filter(Boolean) as Array<{ id: string; name: string }>
-          : []
+          
 
         setProjects(projList)
         if (
