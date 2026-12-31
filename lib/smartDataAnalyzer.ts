@@ -222,13 +222,13 @@ export async function analyzeSpreadsheetClientSide(
   // 1. وضع مصانع الغزل والنسيج والإنتاج الصناعي (Textile & Manufacturing)
   // =========================================================================
   const prodQtyCol = findColumn(columnNames, [
-    /produced_qty|actual_output|output_qty|production_qty|good_qty|net_production|first_grade|1st_grade|finished_qty|meters_produced|net_weight|كمية_الإنتاج|الانتاج_الفعلي|الإنتاج_الفعلي|كمية_الانتاج|إنتاج_تام|انتاج_تام|المنتج_التام|فرز_أول|فرز_اول|الفرز_الأول|الفرز_الاول|الوزن_الصافي|المتر_المنتج|الأمتار_المنتجة|كمية_المنتج/i,
+    /production_count|produced_qty|actual_output|output_qty|production_qty|good_qty|net_production|first_grade|1st_grade|finished_qty|meters_produced|net_weight|كمية_الإنتاج|الانتاج_الفعلي|الإنتاج_الفعلي|كمية_الانتاج|إنتاج_تام|انتاج_تام|المنتج_التام|فرز_أول|فرز_اول|الفرز_الأول|الفرز_الاول|الوزن_الصافي|المتر_المنتج|الأمتار_المنتجة|كمية_المنتج/i,
   ])
   const targetQtyCol = findColumn(columnNames, [
     /target_qty|planned_qty|target_output|planned_production|standard_output|الكمية_المستهدفة|المستهدف|الإنتاج_المخطط|الانتاج_المخطط|الإنتاج_المستهدف|الانتاج_المستهدف|الكمية_المخططة/i,
   ])
   const scrapCol = findColumn(columnNames, [
-    /scrap|waste|reject|b_grade|second_grade|2nd_grade|defect|rework|هالك|الهالك|عوادم|العوادم|عادم|العادم|فرز_ثاني|الفرز_الثاني|فرز_تاني|تالف|معيب|اسطبة|الاسطبة|كناسة|فاقد|الفاقد/i,
+    /defect_count|defective_product|scrap|waste|reject|b_grade|second_grade|2nd_grade|defect|rework|هالك|الهالك|عوادم|العوادم|عادم|العادم|فرز_ثاني|الفرز_الثاني|فرز_تاني|تالف|معيب|اسطبة|الاسطبة|كناسة|فاقد|الفاقد/i,
   ])
   const rawMatCol = findColumn(columnNames, [
     /raw_material|yarn_used|cotton_input|input_qty|yarn_consumed|material_used|كمية_الخامات|الخامات_المستخدمة|الغزل_المستخدم|وزن_الخام|الخام_المنصرف|كمية_الغزل/i,
@@ -574,6 +574,51 @@ export async function analyzeSpreadsheetClientSide(
       metrics: mfgSummaryBars,
     })
 
+    // مخططات ذكية إضافية لحالة الماكينات والطاقة والعيوب (مثل textile_engineering_dataset.csv)
+    const speedCol = findColumn(columnNames, [/machine_speed|speed_rpm|rpm|سرعة/i])
+    const tempCol = findColumn(columnNames, [/temperature|temp_c|حرارة/i])
+    const energyCol = findColumn(columnNames, [/energy_usage|energy|kwh|طاقة/i])
+    const maintCol = findColumn(columnNames, [/maintenance_required|maintenance|صيانة/i])
+    const alertCol = findColumn(columnNames, [/alert_triggered|alert|تنبيه/i])
+
+    if (maintCol || alertCol) {
+      let maintCount = 0
+      let alertCount = 0
+      for (const r of rows) {
+        if (maintCol && toNum(r[maintCol]) >= 1) maintCount++
+        if (alertCol && toNum(r[alertCol]) >= 1) alertCount++
+      }
+      widgets.push({
+        id: 'mfg-health-donut',
+        chartType: 'donut_share',
+        title: isAr ? 'حالة صيانة الماكينات والتشغيل' : 'Machine Maintenance Health',
+        subtitle: isAr
+          ? `${maintCount} سجل يحتاج صيانة و${alertCount} تنبيه نشط من أصل ${rowCount}`
+          : `${maintCount} maintenance flags & ${alertCount} alerts out of ${rowCount}`,
+        primaryLabel: isAr ? 'تحتاج صيانة' : 'Maintenance Req.',
+        primaryCount: maintCount,
+        secondaryCount: Math.max(0, rowCount - maintCount),
+        percentage: Math.round((maintCount / Math.max(rowCount, 1)) * 100),
+      })
+    }
+
+    if (speedCol || tempCol || energyCol) {
+      const topRows = rows.slice(0, 10)
+      widgets.push({
+        id: 'mfg-ops-trend',
+        chartType: 'trend_line',
+        title: isAr ? 'مؤشر الإنتاج مقابل العيوب (أول 10 سجلات)' : 'Production vs Defects (First 10 Runs)',
+        subtitle: isAr ? 'تتبع الأداء التشغيلي عبر الدفعات المسجلة' : 'Operational performance across recorded batches',
+        points: topRows.map((r, i) => ({
+          label: `#${i + 1}`,
+          actual: Math.round(toNum(r[prodQtyCol])),
+          benchmark: Math.round(scrapCol ? toNum(r[scrapCol]) * 10 : 0),
+        })),
+        changePct: `${rowCount} ${isAr ? 'سجل' : 'runs'}`,
+        isNegative: Number(scrapRatePct) > 4.0,
+      })
+    }
+
     const topMachineEntry = Array.from(byMachine.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
     const lowMachineEntry = Array.from(byMachine.entries()).sort((a, b) => a[1].produced - b[1].produced)[0]
     const topShiftEntry = Array.from(byShift.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
@@ -813,7 +858,6 @@ export async function analyzeSpreadsheetClientSide(
       const topA = sortedAct[0]!
       const topAShare = Math.round((topA[1].exec / Math.max(totalExecQty, 1)) * 100)
 
-      // اكتشاف أكثر بند متأخر (أقل نسبة تنفيذ)
       const laggingAct = [...sortedAct].sort((a, b) => {
         const pctA = a[1].boq > 0 ? a[1].exec / a[1].boq : 1
         const pctB = b[1].boq > 0 ? b[1].exec / b[1].boq : 1
