@@ -323,6 +323,7 @@ export async function analyzeSpreadsheetClientSide(
 
     const totalOutputPlusScrap = totalProduced + totalScrap
     const scrapRatePct = totalOutputPlusScrap > 0 ? ((totalScrap / totalOutputPlusScrap) * 100).toFixed(1) : '0.0'
+    const cleanScrapRate = String(scrapRatePct).replace(/%/g, '')
     const efficiencyPct = totalTarget > 0 ? ((totalProduced / totalTarget) * 100).toFixed(1) : '100.0'
     const costVariance = totalActCost - totalStdCost
     const costVarPct = totalStdCost > 0 ? ((costVariance / totalStdCost) * 100).toFixed(1) : '0.0'
@@ -341,9 +342,9 @@ export async function analyzeSpreadsheetClientSide(
       },
       {
         title: isAr ? 'نسبة الهالك والفرز الثاني' : 'Scrap & B-Grade Rate',
-        value: `${scrapRatePct}%`,
+        value: `${cleanScrapRate}%`,
         change: `${fmtNum(totalScrap, 0)} ${isAr ? 'وحدة/كجم عوادم' : 'scrap units'}`,
-        isNegative: Number(scrapRatePct) > 4.0,
+        isNegative: Number(cleanScrapRate) > 4.0,
         sparkline: 'M2 8 L20 14 L40 18 L60 22 L78 27',
         icon: 'target',
       },
@@ -394,8 +395,8 @@ export async function analyzeSpreadsheetClientSide(
     if (totalScrap > 0) {
       insights.push({
         title: isAr
-          ? `تنبيه الهالك والفرز الثاني: نسبة العوادم ${scrapRatePct}% (${fmtNum(totalScrap, 0)} وحدة/كجم)`
-          : `Scrap & Waste Alert: ${scrapRatePct}% Defect Rate (${fmtNum(totalScrap, 0)} units)`,
+          ? `تنبيه الهالك والفرز الثاني: نسبة العوادم ${cleanScrapRate}% (${fmtNum(totalScrap, 0)} وحدة/كجم)`
+          : `Scrap & Waste Alert: ${cleanScrapRate}% Defect Rate (${fmtNum(totalScrap, 0)} units)`,
         description: isAr
           ? `بلغ إجمالي الفاقد والعوادم ${fmtNum(totalScrap, 0)} من إجمالي التشغيل${
               scrapFinancialLoss > 0 ? `، وهو ما يمثل خسارة مباشرة في الخامات والتشغيل بقيمة ${fmtNum(scrapFinancialLoss, 0)}` : ''
@@ -403,7 +404,7 @@ export async function analyzeSpreadsheetClientSide(
           : `Total scrap reached ${fmtNum(totalScrap, 0)}${
               scrapFinancialLoss > 0 ? ` (direct material & conversion loss of ${fmtNum(scrapFinancialLoss, 0)})` : ''
             }. Recommendation: Inspect warp/weft tension and calibrate high-defect looms.`,
-        severity: Number(scrapRatePct) > 4.0 ? 'danger' : 'warning',
+        severity: Number(cleanScrapRate) > 4.0 ? 'danger' : 'warning',
       })
     }
 
@@ -608,6 +609,18 @@ export async function analyzeSpreadsheetClientSide(
         secondaryCount: Math.max(0, rowCount - maintCount),
         percentage: Math.round((maintCount / Math.max(rowCount, 1)) * 100),
       })
+
+      if (maintCount > 0 || alertCount > 0) {
+        insights.push({
+          title: isAr
+            ? `تنبيه الصيانة والتشغيل: ${maintCount.toLocaleString('en-US')} سجل يتطلب صيانة`
+            : `Maintenance Alert: ${maintCount.toLocaleString('en-US')} Records Require Service`,
+          description: isAr
+            ? `تم رصد ${maintCount.toLocaleString('en-US')} تشغيلة بحاجة لصيانة وقائية أو تصحيحية و${alertCount.toLocaleString('en-US')} تنبيه نشط من أصل ${rowCount.toLocaleString('en-US')} سجل. التوصية: جدولة الصيانة الدورية للأنوال الأعلى إجهاداً ومراجعة أسباب التنبيهات لتقليل التوقفات المفاجئة.`
+            : `Detected ${maintCount.toLocaleString('en-US')} runs needing maintenance and ${alertCount.toLocaleString('en-US')} active alerts out of ${rowCount.toLocaleString('en-US')} records. Recommendation: Prioritize preventive maintenance on high-stress looms and audit alert triggers to minimize unplanned downtime.`,
+          severity: alertCount > 50 ? 'danger' : 'warning',
+        })
+      }
     }
 
     if (speedCol || tempCol || energyCol) {
@@ -622,10 +635,11 @@ export async function analyzeSpreadsheetClientSide(
           actual: Math.round(toNum(r[prodQtyCol])),
           benchmark: Math.round(scrapCol ? toNum(r[scrapCol]) * 10 : 0),
         })),
-        changePct: `${rowCount} ${isAr ? 'سجل' : 'runs'}`,
-        isNegative: Number(scrapRatePct) > 4.0,
+        changePct: Number(cleanScrapRate) > 4.0 ? (isAr ? 'مرتفع العيوب' : 'High Defects') : (isAr ? 'مستقر' : 'Stable'),
+        isNegative: Number(cleanScrapRate) > 4.0,
       })
     }
+
     if (maintCol || alertCol) {
       let maintCount = 0
       let alertCount = 0
@@ -667,13 +681,13 @@ export async function analyzeSpreadsheetClientSide(
           ? 'قراءة لوحة التحكم (2/4) — مؤشر الهالك والفرز الثاني'
           : 'Dashboard Readout (2/4) — Scrap & B-Grade Indicator',
         description: isAr
-          ? `سجل المصنع إجمالي هالك وعوادم بمقدار ${fmtNum(totalScrap, 0)} بنسبة ${scrapRatePct}% من إجمالي التشغيل${
+          ? `سجل المصنع إجمالي هالك وعوادم بمقدار ${fmtNum(totalScrap, 0)} بنسبة ${cleanScrapRate}% من إجمالي التشغيل${
               scrapFinancialLoss > 0 ? ` (بتكلفة فاقد تقديرية ${fmtNum(scrapFinancialLoss, 0)})` : ''
             }.`
-          : `Total factory scrap recorded ${fmtNum(totalScrap, 0)} (${scrapRatePct}% of total production)${
+          : `Total factory scrap recorded ${fmtNum(totalScrap, 0)} (${cleanScrapRate}% of total production)${
               scrapFinancialLoss > 0 ? ` representing an estimated loss of ${fmtNum(scrapFinancialLoss, 0)}` : ''
             }.`,
-        severity: Number(scrapRatePct) > 4.0 ? 'danger' : 'positive',
+        severity: Number(cleanScrapRate) > 4.0 ? 'danger' : 'positive',
       },
     ]
 
