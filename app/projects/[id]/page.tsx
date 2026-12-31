@@ -1524,7 +1524,7 @@ export default function ProjectDashboardPage() {
                 return (
                   <div
                     key={widget.id}
-                    className="rounded-2xl border border-border bg-card/50 p-6 lg:col-span-8"
+                    className="rounded-2xl border border-border bg-card/50 p-6 lg:col-span-6"
                   >
                     <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-4 text-xs">
@@ -1705,9 +1705,7 @@ export default function ProjectDashboardPage() {
                 return (
                   <div
                     key={widget.id}
-                    className={`flex flex-col justify-between rounded-2xl border border-border bg-card/50 p-6 ${
-                      widgetIdx === 1 ? 'lg:col-span-4' : 'lg:col-span-6'
-                    }`}
+                    className="flex flex-col justify-between rounded-2xl border border-border bg-card/50 p-6 lg:col-span-6"
                   >
                     <div className="flex items-start justify-between">
                       <PieChart className="h-5 w-5 text-primary" />
