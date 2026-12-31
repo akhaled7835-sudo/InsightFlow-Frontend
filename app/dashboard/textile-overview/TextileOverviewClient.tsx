@@ -11,6 +11,16 @@ import {
   TrendingDown,
   Database,
   Upload,
+  Gauge,
+  Thermometer,
+  Droplets,
+  Zap,
+  Wrench,
+  BellRing,
+  Activity,
+  BarChart3,
+  PackageCheck,
+  ShieldAlert,
 } from "lucide-react";
 import Link from "next/link";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
@@ -32,6 +42,7 @@ type StageComputed = {
   stage: TextileStageTemplate;
   source: "real" | "demo";
   fileName?: string;
+  rowCount?: number;
   metrics: {
     goodOutput: number;
     wastePct: number;
@@ -41,10 +52,30 @@ type StageComputed = {
   };
 };
 
-// كلمات مفتاحية للتعرف التلقائي على نوع ملف كل مرحلة
+type MachineDiagnostics = {
+  fileName: string;
+  totalSampleRows: number;
+  avgSpeedRpm: number | null;
+  avgTempC: number | null;
+  avgHumidity: number | null;
+  totalEnergyKwh: number | null;
+  maintenanceCount: number;
+  alertCount: number;
+  criticalRows: Array<{
+    index: number;
+    production: number;
+    defects: number;
+    speed: number | null;
+    temp: number | null;
+    energy: number | null;
+    maintenance: boolean;
+    alert: boolean;
+  }>;
+};
+
 const STAGE_KEYWORDS: Record<string, string[]> = {
   spinning: [
-    "spin", "weave", "weaving", "loom", "yarn", "cotton", "fabric",
+    "spin", "weave", "weaving", "loom", "yarn", "cotton", "fabric", "textile",
     "غزل", "نسيج", "نول", "خيط", "قماش خام",
   ],
   dyeing: [
@@ -131,7 +162,6 @@ function computeMetricsFromDataset(
     }
   }
 
-  // لو عمود الهالك نسب مئوية جاهزة (متوسطها أقل من 100 وأقل من 15 غالباً) أو كميات
   const isWastePctColumn = wasteCol
     ? wasteCol.includes("%") || wasteCol.toLowerCase().includes("pct")
     : false;
@@ -173,10 +203,7 @@ function computeMetricsFromDataset(
 }
 
 function detectStageId(ds: StoredDataset): string | null {
-  const haystack = [
-    ds.name || "",
-    ...(ds.columnNames || []),
-  ]
+  const haystack = [ds.name || "", ...(ds.columnNames || [])]
     .join(" ")
     .toLowerCase();
 
@@ -184,6 +211,88 @@ function detectStageId(ds: StoredDataset): string | null {
     if (keywords.some((kw) => haystack.includes(kw))) {
       return stageId;
     }
+  }
+  return null;
+}
+
+function extractMachineDiagnostics(datasets: StoredDataset[]): MachineDiagnostics | null {
+  for (const ds of datasets) {
+    const rows = Array.isArray(ds.sampleRows) ? ds.sampleRows : [];
+    if (rows.length === 0) continue;
+
+    const cols =
+      ds.columnNames && ds.columnNames.length > 0
+        ? ds.columnNames
+        : Object.keys(rows[0] || {});
+
+    const speedCol = findColumn(cols, ["speed", "rpm", "سرعة"]);
+    const tempCol = findColumn(cols, ["temp", "temperature", "حرارة"]);
+    const humCol = findColumn(cols, ["humidity", "رطوبة"]);
+    const energyCol = findColumn(cols, ["energy", "kwh", "power", "طاقة"]);
+    const maintCol = findColumn(cols, ["maintenance", "صيانة"]);
+    const alertCol = findColumn(cols, ["alert", "تنبيه"]);
+    const prodCol = findColumn(cols, ["production", "good", "output", "إنتاج"]);
+    const defectCol = findColumn(cols, ["defect", "waste", "عيوب", "هالك"]);
+
+    if (!speedCol && !tempCol && !humCol && !energyCol && !maintCol && !alertCol) {
+      continue;
+    }
+
+    let speedSum = 0, speedCnt = 0;
+    let tempSum = 0, tempCnt = 0;
+    let humSum = 0, humCnt = 0;
+    let energySum = 0, hasEnergy = false;
+    let maintenanceCount = 0;
+    let alertCount = 0;
+
+    const enrichedRows = rows.map((r, idx) => {
+      const sp = speedCol ? toNum(r[speedCol]) : null;
+      const tp = tempCol ? toNum(r[tempCol]) : null;
+      const hm = humCol ? toNum(r[humCol]) : null;
+      const en = energyCol ? toNum(r[energyCol]) : null;
+      const maint = maintCol ? toNum(r[maintCol]) >= 1 || String(r[maintCol]).toLowerCase() === "yes" : false;
+      const alert = alertCol ? toNum(r[alertCol]) >= 1 || String(r[alertCol]).toLowerCase() === "yes" : false;
+      const prod = prodCol ? toNum(r[prodCol]) : 0;
+      const def = defectCol ? toNum(r[defectCol]) : 0;
+
+      if (sp !== null && sp > 0) { speedSum += sp; speedCnt++; }
+      if (tp !== null && tp > 0) { tempSum += tp; tempCnt++; }
+      if (hm !== null && hm > 0) { humSum += hm; humCnt++; }
+      if (en !== null && en > 0) { energySum += en; hasEnergy = true; }
+      if (maint) maintenanceCount++;
+      if (alert) alertCount++;
+
+      return {
+        index: idx + 1,
+        production: Math.round(prod),
+        defects: Math.round(def),
+        speed: sp !== null ? Math.round(sp) : null,
+        temp: tp !== null ? Number(tp.toFixed(1)) : null,
+        energy: en !== null ? Number(en.toFixed(1)) : null,
+        maintenance: maint,
+        alert,
+      };
+    });
+
+    const criticalRows = enrichedRows
+      .sort((a, b) => {
+        const scoreA = (a.alert ? 100 : 0) + (a.maintenance ? 50 : 0) + a.defects;
+        const scoreB = (b.alert ? 100 : 0) + (b.maintenance ? 50 : 0) + b.defects;
+        return scoreB - scoreA;
+      })
+      .slice(0, 6);
+
+    return {
+      fileName: ds.name,
+      totalSampleRows: rows.length,
+      avgSpeedRpm: speedCnt > 0 ? Math.round(speedSum / speedCnt) : null,
+      avgTempC: tempCnt > 0 ? Number((tempSum / tempCnt).toFixed(1)) : null,
+      avgHumidity: humCnt > 0 ? Number((humSum / humCnt).toFixed(1)) : null,
+      totalEnergyKwh: hasEnergy ? Math.round(energySum) : null,
+      maintenanceCount,
+      alertCount,
+      criticalRows,
+    };
   }
   return null;
 }
@@ -206,7 +315,6 @@ export default function TextileOverviewClient() {
           }
         }
       }
-      // الأحدث أولاً
       collected.sort(
         (a, b) =>
           new Date(b.uploadedAt || 0).getTime() -
@@ -223,7 +331,6 @@ export default function TextileOverviewClient() {
       const matched = datasets.find((ds) => {
         const detected = detectStageId(ds);
         if (detected === stage.id) return true;
-        // تطابق مباشر مع بداية id المرحلة لو الاسم يحتوي الكلمة
         return (ds.name || "").toLowerCase().includes(stage.id.toLowerCase());
       });
 
@@ -232,6 +339,7 @@ export default function TextileOverviewClient() {
           stage,
           source: "real" as const,
           fileName: matched.name,
+          rowCount: matched.sampleRows?.length ?? 0,
           metrics: computeMetricsFromDataset(stage, matched),
         };
       }
@@ -244,7 +352,28 @@ export default function TextileOverviewClient() {
     });
   }, [datasets]);
 
+  const machineDiag = useMemo(() => extractMachineDiagnostics(datasets), [datasets]);
+
   const realCount = stageItems.filter((s) => s.source === "real").length;
+
+  const summary = useMemo(() => {
+    const totalOutput = stageItems.reduce((acc, s) => acc + s.metrics.goodOutput, 0);
+    const avgWaste =
+      stageItems.reduce((acc, s) => acc + s.metrics.wastePct, 0) /
+      Math.max(1, stageItems.length);
+    const avgDefect =
+      stageItems.reduce((acc, s) => acc + s.metrics.defectPct, 0) /
+      Math.max(1, stageItems.length);
+    const overCount = stageItems.filter(
+      (s) => s.metrics.wastePct > maxWasteThreshold
+    ).length;
+    return {
+      totalOutput,
+      avgWaste: Number(avgWaste.toFixed(1)),
+      avgDefect: Number(avgDefect.toFixed(1)),
+      overCount,
+    };
+  }, [stageItems, maxWasteThreshold]);
 
   const alerts = useMemo(() => {
     return stageItems
@@ -255,9 +384,14 @@ export default function TextileOverviewClient() {
         wastePct: item.metrics.wastePct,
         thresholdPct: maxWasteThreshold,
         topIssue: item.metrics.topIssue,
-        source: item.source,
       }));
   }, [stageItems, maxWasteThreshold]);
+
+  const chartMax = Math.max(
+    15,
+    maxWasteThreshold + 2,
+    ...stageItems.map((s) => s.metrics.wastePct + 2)
+  );
 
   return (
     <DashboardShell activeItem="textile">
@@ -291,8 +425,7 @@ export default function TextileOverviewClient() {
           </div>
 
           <div className="flex flex-col gap-2 sm:items-end">
-            {/* Threshold Control */}
-            <div className="flex min-w-[240px] flex-col gap-2 rounded-xl border border-border bg-background/60 p-4">
+            <div className="flex min-w-[250px] flex-col gap-2 rounded-xl border border-border bg-background/60 p-4">
               <div className="flex items-center justify-between text-xs font-medium">
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -323,9 +456,78 @@ export default function TextileOverviewClient() {
           </div>
         </div>
 
+        {/* Executive KPI Row */}
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="rounded-2xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span className="text-xs font-medium">إجمالي الإنتاج السليم</span>
+              <PackageCheck className="h-4 w-4 text-primary" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight">
+              {summary.totalOutput.toLocaleString()}
+            </p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              مجموع وحدات المراحل الثلاث
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span className="text-xs font-medium">متوسط نسبة الهالك</span>
+              <TrendingDown
+                className={`h-4 w-4 ${
+                  summary.avgWaste > maxWasteThreshold ? "text-red-400" : "text-emerald-400"
+                }`}
+              />
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight">{summary.avgWaste}%</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              الحد المسموح الحالي: {maxWasteThreshold}%
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span className="text-xs font-medium">متوسط الدرجة الثانية</span>
+              <Activity className="h-4 w-4 text-amber-400" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tracking-tight">{summary.avgDefect}%</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              معدل العيوب القابلة لإعادة التشغيل
+            </p>
+          </div>
+
+          <div
+            className={`rounded-2xl border p-4 ${
+              summary.overCount > 0
+                ? "border-red-500/40 bg-red-500/5"
+                : "border-emerald-500/30 bg-emerald-500/5"
+            }`}
+          >
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span className="text-xs font-medium">مراحل تحتاج تدخل</span>
+              <ShieldAlert
+                className={`h-4 w-4 ${
+                  summary.overCount > 0 ? "text-red-400" : "text-emerald-400"
+                }`}
+              />
+            </div>
+            <p
+              className={`mt-2 text-2xl font-bold tracking-tight ${
+                summary.overCount > 0 ? "text-red-300" : "text-emerald-300"
+              }`}
+            >
+              {summary.overCount} / {stageItems.length}
+            </p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              {summary.overCount > 0 ? "تجاوزت الحد المسموح للهالك" : "كل المراحل آمنة"}
+            </p>
+          </div>
+        </div>
+
         {/* Live Waste Alerts Banner */}
         {alerts.length > 0 ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {alerts.map((alert) => (
               <div
                 key={alert.stageId}
@@ -363,9 +565,76 @@ export default function TextileOverviewClient() {
           </div>
         )}
 
+        {/* Interactive Waste vs Threshold Bar Chart */}
+        <div className="rounded-2xl border border-border bg-card p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-5 w-5 text-primary" />
+              <div>
+                <h2 className="text-base font-bold">مقارنة نسبة الهالك بالحد المسموح</h2>
+                <p className="text-xs text-muted-foreground">
+                  الخط المتقطع يتحرك تلقائياً مع مؤشر الحد الأقصى ({maxWasteThreshold}%)
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 text-[11px]">
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> ضمن الحد
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-red-500" /> متجاوز للحد
+              </span>
+            </div>
+          </div>
+
+          <div className="relative space-y-4 py-2">
+            {/* Threshold reference line */}
+            <div
+              className="pointer-events-none absolute bottom-0 top-0 z-10 border-r-2 border-dashed border-amber-400/80 transition-all duration-300"
+              style={{ right: `${Math.min(95, (maxWasteThreshold / chartMax) * 100)}%` }}
+            >
+              <span className="absolute -top-2 -translate-x-1/2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                الحد {maxWasteThreshold}%
+              </span>
+            </div>
+
+            {stageItems.map(({ stage, metrics, source }) => {
+              const isOver = metrics.wastePct > maxWasteThreshold;
+              const widthPct = Math.min(100, (metrics.wastePct / chartMax) * 100);
+              return (
+                <div key={stage.id} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">
+                      {stage.nameAr}{" "}
+                      <span className="font-normal text-muted-foreground">
+                        ({source === "real" ? "بيانات حقيقية" : "نموذجي"})
+                      </span>
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        isOver ? "text-red-400" : "text-emerald-400"
+                      }`}
+                    >
+                      {metrics.wastePct}%
+                    </span>
+                  </div>
+                  <div className="h-4 w-full overflow-hidden rounded-full bg-secondary/70">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        isOver ? "bg-red-500" : "bg-emerald-500"
+                      }`}
+                      style={{ width: `${Math.max(2, widthPct)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Cross-Department Production Funnel */}
         <div className="grid gap-4 lg:grid-cols-3">
-          {stageItems.map(({ stage, source, fileName, metrics }, idx) => {
+          {stageItems.map(({ stage, source, fileName, rowCount, metrics }, idx) => {
             const isOverThreshold = metrics.wastePct > maxWasteThreshold;
             return (
               <div key={stage.id} className="relative flex flex-col">
@@ -392,7 +661,6 @@ export default function TextileOverviewClient() {
                       </span>
                     </div>
 
-                    {/* Data Source Badge */}
                     <div className="mt-2.5 flex items-center gap-1.5 text-[11px]">
                       <Database
                         className={`h-3 w-3 ${
@@ -407,7 +675,9 @@ export default function TextileOverviewClient() {
                         }
                         title={fileName}
                       >
-                        {source === "real" ? `بيانات حقيقية: ${fileName}` : "بيانات نموذجية"}
+                        {source === "real"
+                          ? `بيانات حقيقية: ${fileName} (${rowCount} صف)`
+                          : "بيانات نموذجية"}
                       </span>
                     </div>
 
@@ -460,6 +730,126 @@ export default function TextileOverviewClient() {
             );
           })}
         </div>
+
+        {/* Machine Health, Energy & Maintenance Section (Auto-populated from uploaded file) */}
+        {machineDiag && (
+          <div className="space-y-4 rounded-2xl border border-primary/30 bg-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold">
+                  تشخيص الماكينات والطاقة والصيانة
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  مستخرج تلقائياً من الملف: <strong className="text-foreground">{machineDiag.fileName}</strong>{" "}
+                  (تحليل {machineDiag.totalSampleRows} سجل)
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300">
+                  <Wrench className="h-3.5 w-3.5" />
+                  تحتاج صيانة: {machineDiag.maintenanceCount}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-3 py-1 text-xs font-semibold text-red-300">
+                  <BellRing className="h-3.5 w-3.5" />
+                  تنبيهات نشطة: {machineDiag.alertCount}
+                </span>
+              </div>
+            </div>
+
+            {/* Machine KPI Grid */}
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {machineDiag.avgSpeedRpm !== null && (
+                <div className="rounded-xl border border-border bg-background/60 p-3.5">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Gauge className="h-4 w-4 text-sky-400" />
+                    متوسط سرعة الماكينة
+                  </div>
+                  <p className="mt-1.5 text-xl font-bold">
+                    {machineDiag.avgSpeedRpm.toLocaleString()}{" "}
+                    <span className="text-xs font-normal text-muted-foreground">RPM</span>
+                  </p>
+                </div>
+              )}
+              {machineDiag.avgTempC !== null && (
+                <div className="rounded-xl border border-border bg-background/60 p-3.5">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Thermometer className="h-4 w-4 text-orange-400" />
+                    متوسط درجة الحرارة
+                  </div>
+                  <p className="mt-1.5 text-xl font-bold">
+                    {machineDiag.avgTempC}°{" "}
+                    <span className="text-xs font-normal text-muted-foreground">C</span>
+                  </p>
+                </div>
+              )}
+              {machineDiag.avgHumidity !== null && (
+                <div className="rounded-xl border border-border bg-background/60 p-3.5">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Droplets className="h-4 w-4 text-cyan-400" />
+                    متوسط الرطوبة
+                  </div>
+                  <p className="mt-1.5 text-xl font-bold">{machineDiag.avgHumidity}%</p>
+                </div>
+              )}
+              {machineDiag.totalEnergyKwh !== null && (
+                <div className="rounded-xl border border-border bg-background/60 p-3.5">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Zap className="h-4 w-4 text-yellow-400" />
+                    إجمالي استهلاك الطاقة
+                  </div>
+                  <p className="mt-1.5 text-xl font-bold">
+                    {machineDiag.totalEnergyKwh.toLocaleString()}{" "}
+                    <span className="text-xs font-normal text-muted-foreground">kWh</span>
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Priority Table */}
+            <div className="overflow-x-auto rounded-xl border border-border">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-secondary/60 text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">السجل</th>
+                    <th className="px-4 py-2.5 font-semibold">الإنتاج</th>
+                    <th className="px-4 py-2.5 font-semibold">العيوب</th>
+                    <th className="px-4 py-2.5 font-semibold">السرعة (RPM)</th>
+                    <th className="px-4 py-2.5 font-semibold">الحرارة</th>
+                    <th className="px-4 py-2.5 font-semibold">الطاقة (kWh)</th>
+                    <th className="px-4 py-2.5 font-semibold">الحالة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border bg-background/40">
+                  {machineDiag.criticalRows.map((row) => (
+                    <tr key={row.index} className="hover:bg-secondary/30">
+                      <td className="px-4 py-2.5 font-medium">#{row.index}</td>
+                      <td className="px-4 py-2.5">{row.production}</td>
+                      <td className="px-4 py-2.5 font-bold text-red-400">{row.defects}</td>
+                      <td className="px-4 py-2.5">{row.speed ?? "—"}</td>
+                      <td className="px-4 py-2.5">{row.temp !== null ? `${row.temp}°C` : "—"}</td>
+                      <td className="px-4 py-2.5">{row.energy ?? "—"}</td>
+                      <td className="px-4 py-2.5">
+                        {row.alert ? (
+                          <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300">
+                            تنبيه حرج
+                          </span>
+                        ) : row.maintenance ? (
+                          <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                            صيانة مطلوبة
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                            تشغيل عادي
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
     </DashboardShell>
   );
