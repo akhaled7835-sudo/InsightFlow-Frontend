@@ -626,6 +626,26 @@ export async function analyzeSpreadsheetClientSide(
         isNegative: Number(scrapRatePct) > 4.0,
       })
     }
+    if (maintCol || alertCol) {
+      let maintCount = 0
+      let alertCount = 0
+      for (const r of rows) {
+        if (maintCol && toNum(r[maintCol]) >= 1) maintCount++
+        if (alertCol && toNum(r[alertCol]) >= 1) alertCount++
+      }
+      widgets.push({
+        id: 'mfg-alerts-comp',
+        chartType: 'comparison_bar',
+        title: isAr ? 'حالات الصيانة مقابل التنبيهات النشطة' : 'Maintenance Flags vs Active Alerts',
+        subtitle: isAr ? 'مقارنة السجلات التي تتطلب صيانة بالسجلات التي أطلقت تنبيهاً' : 'Records requiring maintenance vs triggered alerts',
+        items: [
+          { label: isAr ? 'تحتاج صيانة' : 'Maintenance', value: maintCount },
+          { label: isAr ? 'تنبيهات نشطة' : 'Alerts', value: alertCount },
+        ],
+        changePct: `${Math.round((alertCount / Math.max(rowCount, 1)) * 100)}%`,
+        isNegative: alertCount > 0,
+      })
+    }
 
     const topMachineEntry = Array.from(byMachine.entries()).sort((a, b) => b[1].produced - a[1].produced)[0]
     const lowMachineEntry = Array.from(byMachine.entries()).sort((a, b) => a[1].produced - b[1].produced)[0]
