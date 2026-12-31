@@ -13,6 +13,7 @@ import {
   ChevronsUpDown,
   Check,
   X,
+  Factory,
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { useTranslation } from '@/lib/i18n'
@@ -27,7 +28,7 @@ export function Sidebar({
 }) {
   const [wsOpen, setWsOpen] = useState(false)
   const [active, setActive] = useState(activeItem)
-  const { t } = useTranslation()
+  const { t, lang } = useTranslation()
   const { workspaces, activeWorkspace, activeWorkspaceId, switchWorkspace } = useWorkspaceRole()
 
   useEffect(() => {
@@ -40,6 +41,13 @@ export function Sidebar({
     { id: 'projects', label: t.projects, href: '/projects', icon: FolderKanban },
     { id: 'dataFiles', label: t.dataFiles, href: '/upload', icon: FileSpreadsheet },
     { id: 'aiReports', label: t.aiReports, href: '/reports', icon: Sparkles, badge: 'AI' },
+    {
+      id: 'textile',
+      label: lang === 'ar' ? 'قطاع الغزل والنسيج' : 'Textile Hub',
+      href: '/dashboard/textile-overview',
+      icon: Factory,
+      badge: lang === 'ar' ? 'جديد' : 'NEW',
+    },
     { id: 'team', label: t.team, href: '/team', icon: Users },
   ]
 
