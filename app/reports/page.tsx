@@ -452,36 +452,33 @@ function ReportsContent() {
           }
         }
 
-        if (!targetWsId) {
-          setProjects([])
-          setReports([])
-          return
+        let projList: Array<{ id: string; name: string }> = []
+
+        if (targetWsId) {
+          const rawProjects = await apiRequest<any>(
+            `/api/workspaces/${targetWsId}/projects`
+          ).catch(() => [])
+
+          const projArray = Array.isArray(rawProjects)
+            ? rawProjects
+            : Array.isArray(rawProjects?.items)
+              ? rawProjects.items
+              : Array.isArray(rawProjects?.projects)
+                ? rawProjects.projects
+                : Array.isArray(rawProjects?.data)
+                  ? rawProjects.data
+                  : []
+
+          projList = projArray
+            .map((p: any) => {
+              const pid = p.id || p.projectId
+              if (!pid) return null
+              const pname =
+                p.name || p.title || p.projectName || p.Name || p.Title || 'Untitled Project'
+              return { id: pid, name: pname }
+            })
+            .filter(Boolean) as Array<{ id: string; name: string }>
         }
-
-        const rawProjects = await apiRequest<any>(
-          `/api/workspaces/${targetWsId}/projects`
-        ).catch(() => [])
-
-        const projArray = Array.isArray(rawProjects)
-          ? rawProjects
-          : Array.isArray(rawProjects?.items)
-            ? rawProjects.items
-            : Array.isArray(rawProjects?.projects)
-              ? rawProjects.projects
-              : Array.isArray(rawProjects?.data)
-                ? rawProjects.data
-                : []
-
-        const projList: Array<{ id: string; name: string }> = projArray
-          .map((p: any) => {
-            const pid = p.id || p.projectId
-            if (!pid) return null
-            const pname =
-              p.name || p.title || p.projectName || p.Name || p.Title || 'Untitled Project'
-            return { id: pid, name: pname }
-          })
-              .filter(Boolean) as Array<{ id: string; name: string }>
-          
 
         setProjects(projList)
         if (
@@ -601,7 +598,9 @@ function ReportsContent() {
 
                 const bilingualEn = bilingualData?.en as any
                 const smartKpis =
-                  (lang !== 'ar' && Array.isArray(bilingualEn?.smartKpis) && bilingualEn.smartKpis.length > 0
+                  (lang !== 'ar' &&
+                  Array.isArray(bilingualEn?.smartKpis) &&
+                  bilingualEn.smartKpis.length > 0
                     ? bilingualEn.smartKpis
                     : null) ||
                   localMatch?.smartKpis ||
@@ -609,7 +608,9 @@ function ReportsContent() {
                   []
 
                 const smartWidgets =
-                  (lang !== 'ar' && Array.isArray(bilingualEn?.smartWidgets) && bilingualEn.smartWidgets.length > 0
+                  (lang !== 'ar' &&
+                  Array.isArray(bilingualEn?.smartWidgets) &&
+                  bilingualEn.smartWidgets.length > 0
                     ? bilingualEn.smartWidgets
                     : null) ||
                   localMatch?.smartWidgets ||
@@ -655,6 +656,68 @@ function ReportsContent() {
             }
           })
         )
+
+        // Fallback: اقرأ أي ملفات متخزنة محلياً في localStorage حتى لو لم تطابق الـ API
+        if (uniqueReportsMap.size === 0 && typeof window !== 'undefined') {
+          const fallbackProjectsMap = new Map<string, string>()
+          projList.forEach((p) => fallbackProjectsMap.set(p.id, p.name))
+
+          Object.keys(localStorage)
+            .filter((k) => k.startsWith('insightflow_project_files_'))
+            .forEach((k) => {
+              const pidFromKey = k.replace('insightflow_project_files_', '')
+              try {
+                const items = JSON.parse(localStorage.getItem(k) || '[]')
+                if (Array.isArray(items)) {
+                  items.forEach((item: any) => {
+                    const fname = item.name || item.fileName || item.originalFileName || 'Dataset'
+                    const pname =
+                      fallbackProjectsMap.get(pidFromKey) ||
+                      item.projectName ||
+                      fname.replace(/\.[^.]+$/, '')
+                    if (!fallbackProjectsMap.has(pidFromKey)) {
+                      fallbackProjectsMap.set(pidFromKey, pname)
+                    }
+                    const bilingualEn = item?.analysisBilingual?.en as any
+                    const dedupKey = `${pidFromKey}::${fname}`
+                    if (!uniqueReportsMap.has(dedupKey)) {
+                      uniqueReportsMap.set(dedupKey, {
+                        projectId: pidFromKey,
+                        projectName: pname,
+                        datasetId: item.id || item.datasetId || fname,
+                        fileName: fname,
+                        rowCount: item.rowCount ?? 0,
+                        columnCount: item.columnCount ?? 0,
+                        uploadedAt: item.uploadedAt || new Date().toISOString(),
+                        insights: Array.isArray(item.insights) ? item.insights : [],
+                        smartKpis:
+                          (lang !== 'ar' && Array.isArray(bilingualEn?.smartKpis)
+                            ? bilingualEn.smartKpis
+                            : null) ||
+                          item.smartKpis ||
+                          [],
+                        smartWidgets:
+                          (lang !== 'ar' && Array.isArray(bilingualEn?.smartWidgets)
+                            ? bilingualEn.smartWidgets
+                            : null) ||
+                          item.smartWidgets ||
+                          [],
+                        analysisBilingual: item.analysisBilingual,
+                      })
+                    }
+                  })
+                }
+              } catch {
+                // ignore malformed entry
+              }
+            })
+
+          if (projList.length === 0 && fallbackProjectsMap.size > 0) {
+            setProjects(
+              Array.from(fallbackProjectsMap.entries()).map(([id, name]) => ({ id, name }))
+            )
+          }
+        }
 
         const collected = Array.from(uniqueReportsMap.values())
         collected.sort(
