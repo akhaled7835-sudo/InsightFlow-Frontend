@@ -652,8 +652,12 @@ function ReportsContent() {
             )
 
             if (updatedLocalItems.length > 0) {
-              localStorage.setItem(key, JSON.stringify(updatedLocalItems))
-            }
+  try {
+    localStorage.setItem(key, JSON.stringify(updatedLocalItems))
+  } catch {
+    // localStorage quota exceeded — ignore caching error so reports still render
+  }
+}
           })
         )
 
