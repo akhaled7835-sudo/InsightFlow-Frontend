@@ -239,9 +239,17 @@ export async function analyzeSpreadsheetClientSide(
   const actMfgCostCol = findColumn(columnNames, [
     /actual_cost|production_cost|manufacturing_cost|material_cost|operating_cost|total_cost|التكلفة_الفعلية|تكلفة_الإنتاج|تكلفة_الانتاج|تكلفة_التشغيل|إجمالي_التكلفة|اجمالي_التكلفة/i,
   ])
-  const machineCol = findColumn(columnNames, [
-    /machine|loom|line|spindle|frame|equipment|ماكينة|الماكينة|مكنة|المكنة|نول|النول|الأنوال|خط_الإنتاج|خط_الانتاج|خط|الخط|صالة/i,
-  ])
+  const machineCol = columnNames.find((c) => {
+    const norm = normalizeColName(c)
+    if (/speed|rpm|temp|humid|energy|kwh|usage|rate|count|defect|سرعة|حرارة|رطوبة|طاقة/i.test(norm)) {
+      return false
+    }
+    return (
+      /machine|loom|line|spindle|frame|equipment|ماكينة|الماكينة|مكنة|المكنة|نول|النول|الأنوال|خط_الإنتاج|خط_الانتاج|خط|الخط|صالة/i.test(
+        c.trim()
+      ) || /machine|loom|line|spindle|frame|equipment/i.test(norm)
+    )
+  })
   const shiftCol = findColumn(columnNames, [/shift|وردية|الوردية|الورديه|نوبتجية/i])
   const fabricCol = findColumn(columnNames, [
     /fabric|yarn_type|yarn_count|product_type|weave|sku|item|article|نوع_القماش|القماش|نوع_الغزل|نمرة_الغزل|نمرة_الخيط|الصنف|المنتج|الخامة|التركيب_النسجي/i,
