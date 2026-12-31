@@ -36,6 +36,8 @@ type ProjectReportItem = {
   columnCount: number
   uploadedAt: string
   insights: InsightItem[]
+  smartKpis?: Array<{ title: string; value: string; change?: string; isNegative?: boolean }>
+  smartWidgets?: any[]
   analysisBilingual?: BilingualAnalysisResult
 }
 
@@ -485,10 +487,31 @@ function ReportsContent() {
         await Promise.all(
           projList.map(async (proj) => {
             const key = `insightflow_project_files_${proj.id}`
-            const cached = JSON.parse(localStorage.getItem(key) || '[]')
-            const remoteFiles = await apiRequest<any[]>(`/api/projects/${proj.id}/files`).catch(
-              () => []
-            )
+            let cached: any[] = []
+            try {
+              cached = JSON.parse(localStorage.getItem(key) || '[]')
+            } catch {
+              cached = []
+            }
+
+            const [remoteFilesRaw, remoteDatasetsRaw] = await Promise.all([
+              apiRequest<any>(`/api/projects/${proj.id}/files`).catch(() => []),
+              apiRequest<any>(`/api/projects/${proj.id}/datasets`).catch(() => []),
+            ])
+
+            const extractList = (raw: any): any[] => {
+              if (Array.isArray(raw)) return raw
+              if (Array.isArray(raw?.items)) return raw.items
+              if (Array.isArray(raw?.files)) return raw.files
+              if (Array.isArray(raw?.datasets)) return raw.datasets
+              if (Array.isArray(raw?.data)) return raw.data
+              return []
+            }
+
+            const remoteFiles = [
+              ...extractList(remoteFilesRaw),
+              ...extractList(remoteDatasetsRaw),
+            ]
 
             const cachedMap = new Map<string, any>(
               Array.isArray(cached)
@@ -500,8 +523,7 @@ function ReportsContent() {
                 : []
             )
 
-            const filesSource =
-              Array.isArray(remoteFiles) && remoteFiles.length > 0 ? remoteFiles : cached
+            const filesSource = remoteFiles.length > 0 ? remoteFiles : cached
 
             if (!Array.isArray(filesSource) || filesSource.length === 0) return
 
@@ -568,6 +590,23 @@ function ReportsContent() {
                   }
                 }
 
+                const bilingualEn = bilingualData?.en as any
+                const smartKpis =
+                  (lang !== 'ar' && Array.isArray(bilingualEn?.smartKpis) && bilingualEn.smartKpis.length > 0
+                    ? bilingualEn.smartKpis
+                    : null) ||
+                  localMatch?.smartKpis ||
+                  ds.smartKpis ||
+                  []
+
+                const smartWidgets =
+                  (lang !== 'ar' && Array.isArray(bilingualEn?.smartWidgets) && bilingualEn.smartWidgets.length > 0
+                    ? bilingualEn.smartWidgets
+                    : null) ||
+                  localMatch?.smartWidgets ||
+                  ds.smartWidgets ||
+                  []
+
                 const uploadedAt =
                   localMatch?.uploadedAt || ds.uploadedAt || new Date().toISOString()
 
@@ -579,6 +618,8 @@ function ReportsContent() {
                   rowCount: rows,
                   columnCount: cols,
                   insights: insList,
+                  smartKpis,
+                  smartWidgets,
                   analysisBilingual: bilingualData,
                   uploadedAt,
                 })
@@ -593,6 +634,8 @@ function ReportsContent() {
                   columnCount: cols,
                   uploadedAt,
                   insights: insList,
+                  smartKpis,
+                  smartWidgets,
                   analysisBilingual: bilingualData,
                 })
               })
@@ -772,6 +815,57 @@ function ReportsContent() {
         </div>
       `
 
+      const kpisHtml =
+        rep.smartKpis && rep.smartKpis.length > 0
+          ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:22px;">
+              ${rep.smartKpis
+                .map(
+                  (k) => `
+                <div style="padding:14px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;">
+                  <div style="font-size:11px;color:#64748b;margin-bottom:4px;">${k.title}</div>
+                  <div style="font-size:20px;font-weight:800;color:#0f172a;direction:ltr;text-align:${dir === 'rtl' ? 'right' : 'left'};">${k.value}</div>
+                  ${k.change ? `<div style="font-size:11px;font-weight:700;margin-top:4px;color:${k.isNegative ? '#dc2626' : '#16a34a'};">${k.change}</div>` : ''}
+                </div>`
+                )
+                .join('')}
+            </div>`
+          : ''
+
+      const widgetsSummaryHtml =
+        rep.smartWidgets && rep.smartWidgets.length > 0
+          ? `<div style="margin-bottom:24px;padding:16px;border-radius:12px;border:1px solid #e2e8f0;background:#ffffff;page-break-inside:avoid;">
+              <h2 style="margin:0 0 12px;font-size:15px;font-weight:800;color:#0f172a;">
+                ${lang === 'ar' ? 'ملخص مؤشرات الأداء والعمليات (الغزل والنسيج)' : 'Operational & Textile Performance Summary'}
+              </h2>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
+                ${rep.smartWidgets
+                  .map((w: any) => {
+                    let body = ''
+                    if (w.chartType === 'donut_share') {
+                      body = `${w.primaryLabel}: <strong>${Number(w.primaryCount).toLocaleString('en-US')}</strong> (${w.percentage}%)`
+                    } else if (w.chartType === 'comparison_bar' && Array.isArray(w.items)) {
+                      body = w.items
+                        .map((it: any) => `${it.label}: <strong>${Number(it.value).toLocaleString('en-US')}</strong>`)
+                        .join(' · ')
+                    } else if (w.chartType === 'metric_distribution' && Array.isArray(w.metrics)) {
+                      body = w.metrics
+                        .slice(0, 3)
+                        .map((m: any) => `${m.label}: <strong>${Number(m.value).toLocaleString('en-US')}</strong>`)
+                        .join('<br/>')
+                    } else if (w.chartType === 'trend_line') {
+                      body = `${lang === 'ar' ? 'التغير العام' : 'Overall Change'}: <strong>${w.changePct || '0%'}</strong>`
+                    }
+                    return `
+                      <div style="padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;">
+                        <div style="font-weight:700;color:#0f172a;margin-bottom:4px;">${w.title}</div>
+                        <div>${body}</div>
+                      </div>`
+                  })
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+
       const insightsBlocksHtml = activeInsights
         .map((ins, idx) => {
           const cleanTitle = cleanMarkdownSymbols(ins.title)
@@ -924,6 +1018,9 @@ function ReportsContent() {
     </div>
   </div>
 
+  ${kpisHtml}
+  ${widgetsSummaryHtml}
+
   <div>
     ${insightsBlocksHtml}
   </div>
@@ -1037,10 +1134,10 @@ function ReportsContent() {
                           <CheckCircle2 className="h-3.5 w-3.5" /> {t.analysisCompleted}
                         </span>
                         <span>
-                          • {actualRows.toLocaleString('en-US')} {t.recordsLabel}
+                          - {actualRows.toLocaleString('en-US')} {t.recordsLabel}
                         </span>
                         <span>
-                          • {rep.columnCount} {t.dimensionsAnalyzed}
+                          - {rep.columnCount} {t.dimensionsAnalyzed}
                         </span>
                         <span className="flex items-center gap-1">
                           <Calendar className="h-3 w-3" />{' '}
@@ -1092,6 +1189,32 @@ function ReportsContent() {
                     </Link>
                   </div>
                 </div>
+
+                {/* KPI Cards Summary */}
+                {rep.smartKpis && rep.smartKpis.length > 0 && (
+                  <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {rep.smartKpis.slice(0, 4).map((k, kIdx) => (
+                      <div
+                        key={kIdx}
+                        className="rounded-xl border border-border/80 bg-background/60 p-3.5"
+                      >
+                        <p className="text-[11px] text-muted-foreground">{k.title}</p>
+                        <p dir="ltr" className="mt-1 text-xl font-bold text-foreground">
+                          {k.value}
+                        </p>
+                        {k.change && (
+                          <p
+                            className={`mt-0.5 text-[11px] font-semibold ${
+                              k.isNegative ? 'text-red-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {k.change}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Insights & Actionable Recommendations Grid */}
                 <div className="mt-5">
