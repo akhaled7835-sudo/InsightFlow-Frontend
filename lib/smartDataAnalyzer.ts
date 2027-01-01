@@ -587,7 +587,11 @@ export async function analyzeSpreadsheetClientSide(
     const speedCol = findColumn(columnNames, [/machine_speed|speed_rpm|rpm|سرعة/i])
     const tempCol = findColumn(columnNames, [/temperature|temp_c|حرارة/i])
     const energyCol = findColumn(columnNames, [/energy_usage|energy|kwh|طاقة/i])
-    const maintCol = findColumn(columnNames, [/maintenance_required|maintenance|صيانة/i])
+    const maintCol = columnNames.find((c) => {
+      const norm = normalizeColName(c)
+      if (/hours|since|last|time|ساعات|منذ/i.test(norm)) return false
+      return /maintenance_required|need_maintenance|صيانة_مطلوبة|تحتاج_صيانة|^maintenance$/i.test(norm)
+    })
     const alertCol = findColumn(columnNames, [/alert_triggered|alert|تنبيه/i])
 
     if (maintCol || alertCol) {
