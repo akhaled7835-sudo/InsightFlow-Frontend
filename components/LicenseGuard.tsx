@@ -17,7 +17,7 @@ type LicenseStatus = {
 // بيانات الدفع الخاصة بك
 const INSTAPAY_ADDRESS = "akhaled7835@instapay"
 const WHATSAPP_NUMBER = "+201006848409"
-const LIFETIME_PRICE = "10,000 جنيه مصري"
+const LIFETIME_PRICE = "800 دولار أمريكي ($800)"
 const MASTER_ADMIN_EMAIL = "akhaled7835@gmail.com"
 
 export function LicenseGuard({ children }: { children: React.ReactNode }) {
